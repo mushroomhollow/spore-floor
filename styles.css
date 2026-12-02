@@ -518,6 +518,15 @@ body {
   background: #f4f3f0;
 }
 
+/* The floor below, drawn faintly underneath the active one as a reference to
+   line rooms up against. Desaturated so it reads as backdrop rather than as
+   something you can grab - pointer-events stay off so clicks fall through. */
+.ghost-layer {
+  opacity: 0.22;
+  filter: grayscale(1);
+  pointer-events: none;
+}
+
 .el {
   cursor: move;
 }

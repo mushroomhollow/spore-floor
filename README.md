@@ -269,6 +269,20 @@ switch puts you back on the floor you were on. Switching floors deliberately res
 the undo history — stepping back through edits made on another storey would be more
 confusing than helpful.
 
+**Ghost of the floor below.** The ⧉ toggle in the toolbar (or `B`) draws the storey
+underneath faintly behind the active one, so rooms can be lined up across storeys.
+It shows that floor's own rooms, walls and furniture — the walls are derived from
+*its* rooms, not the active floor's — and skips text and labels, because doubled
+text at low opacity is noise and the outlines are what you actually align to.
+
+The button disables itself on the bottom storey, where there is nothing below. The
+ghost is screen-only: `buildSvg()` — used by both SVG and PNG export — builds from
+`elementsHtml()`, so a ghost can never end up baked into an exported file.
+
+`roomList()`, `roomEdges()`, `autoWallSegments()` and `autoWallsSvg()` all take an
+optional element list so they can derive walls for a floor that is not the active
+one. Called with no argument they use the active floor, as before.
+
 Floor ids are `f1`, `f2`, … and the counter is restored to the highest id seen on
 load, so adding a floor after deleting one cannot reuse an id and collide.
 

@@ -43,6 +43,7 @@ window.FPApp = (function () {
   var snapOn = true;
   var gridOn = true;
   var showTags = true;
+  var ghostOn = true;
   var gridStep = 1;
   var objSnapOn = true;
   var snapGuides = [];
@@ -58,6 +59,20 @@ window.FPApp = (function () {
       if (doc.floors[i].id === doc.activeFloor) return doc.floors[i];
     }
     return doc.floors[0] || null;
+  }
+
+  function floorIndex(id) {
+    var i;
+    for (i = 0; i < doc.floors.length; i++) {
+      if (doc.floors[i].id === id) return i;
+    }
+    return -1;
+  }
+
+  /* The floor directly below the active one, or null on the bottom storey. */
+  function floorBelow() {
+    var i = floorIndex(doc.activeFloor);
+    return i > 0 ? doc.floors[i - 1] : null;
   }
 
   /* The whole editor reads and writes doc.elements. Rather than rewrite every
@@ -88,6 +103,7 @@ window.FPApp = (function () {
   var svg = null;
   var stage = null;
   var gridLayer = null;
+  var ghostLayer = null;
   var elLayer = null;
   var overlay = null;
   var defsHtml = '';
@@ -330,12 +346,14 @@ window.FPApp = (function () {
   // Room regions and auto-generated walls
   // ------------------------------------------------------------------
   /* Rooms are the only shapes walls are derived from. Rotated rooms are left
-     out - their edges are not axis-aligned. */
-  function roomList() {
+     out - their edges are not axis-aligned. Pass a list to derive walls for a
+     floor other than the active one (the ghost layer does this). */
+  function roomList(list) {
+    var src = list || doc.elements;
     var out = [];
     var i;
-    for (i = 0; i < doc.elements.length; i++) {
-      var e = doc.elements[i];
+    for (i = 0; i < src.length; i++) {
+      var e = src[i];
       if (e.type === 'room' && !e.hidden && !e.rot) out.push(e);
     }
     return out;
@@ -466,8 +484,8 @@ window.FPApp = (function () {
   /* Every room boundary as a segment in model space. A plain room contributes
      four; a room with clipped corners contributes one per polygon edge, so the
      45-degree faces are walked exactly like the square ones. */
-  function roomEdges() {
-    var rooms = roomList();
+  function roomEdges(list) {
+    var rooms = roomList(list);
     var out = [];
     var i, j;
     for (i = 0; i < rooms.length; i++) {
@@ -488,8 +506,8 @@ window.FPApp = (function () {
 
      Works on outlines rather than axis-aligned sides, so a clipped corner
      produces a 45-degree wall without any special casing. */
-  function autoWallSegments() {
-    var edges = roomEdges();
+  function autoWallSegments(list) {
+    var edges = roomEdges(list);
     var raw = [];
     var i, j, k;
 
@@ -702,9 +720,9 @@ window.FPApp = (function () {
     return true;
   }
 
-  function autoWallsSvg() {
+  function autoWallsSvg(list) {
     if (!autoWallsOn) return '';
-    var segs = autoWallSegments();
+    var segs = autoWallSegments(list);
     if (!segs.length) return '';
     var t = WALL_T / 2;
     var s = '<g class="auto-walls" pointer-events="none">';
@@ -827,6 +845,27 @@ window.FPApp = (function () {
       labels += regionLabelSvg(regions[i]);
     }
     return fills + autoWallsSvg() + rest + labels;
+  }
+
+  /* The floor below, drawn faintly underneath the active one so rooms can be
+     lined up across storeys. Text and labels are left out: doubled text at low
+     opacity is noise, and the outlines are what you actually align to. Walls
+     are derived from that floor's own rooms, not the active floor's. */
+  function ghostHtml() {
+    if (!ghostOn) return '';
+    var below = floorBelow();
+    if (!below || !below.elements.length) return '';
+    var els = below.elements;
+    var fills = '';
+    var rest = '';
+    var i, e;
+    for (i = 0; i < els.length; i++) {
+      e = els[i];
+      if (e.hidden || e.type === 'text') continue;
+      if (e.type === 'room') fills += roomSvg(e);
+      else rest += elementSvg(e);
+    }
+    return fills + autoWallsSvg(els) + rest;
   }
 
   // ------------------------------------------------------------------
@@ -1345,12 +1384,41 @@ window.FPApp = (function () {
   function render() {
     elLayer.setAttribute('transform',
       'translate(' + n2(view.x) + ',' + n2(view.y) + ') scale(' + n2(view.scale) + ')');
+    if (ghostLayer) {
+      ghostLayer.setAttribute('transform',
+        'translate(' + n2(view.x) + ',' + n2(view.y) + ') scale(' + n2(view.scale) + ')');
+      ghostLayer.innerHTML = ghostHtml();
+    }
     elLayer.innerHTML = elementsHtml();
     renderGrid();
     renderOverlay();
     updateStatus();
     updatePanelReadout();
     updateFloorCounts();
+    updateGhostButton();
+  }
+
+  /* The ghost toggle only means something when there is a storey underneath. */
+  function updateGhostButton() {
+    var b = $('btn-ghost');
+    if (!b) return;
+    var below = floorBelow();
+    b.disabled = !below;
+    b.classList.toggle('active', !!below && ghostOn);
+    b.title = below
+      ? 'Show ' + below.name + ' as a ghost underneath (B)'
+      : 'No floor below this one';
+  }
+
+  function toggleGhost() {
+    var below = floorBelow();
+    if (!below) {
+      flash('Nothing below ' + (activeFloor() ? activeFloor().name : 'this floor'));
+      return;
+    }
+    ghostOn = !ghostOn;
+    render();
+    flash(ghostOn ? 'Showing ' + below.name + ' underneath' : 'Ghost hidden');
   }
 
   /* Refresh the per-floor item counts in place. Rebuilding the tabs here would
@@ -3219,6 +3287,7 @@ window.FPApp = (function () {
       render();
       flash(autoWallsOn ? 'Auto walls on' : 'Auto walls off');
     }
+    else if (k === 'b') toggleGhost();
     else if (k === 'g') {
       gridOn = !gridOn;
       $('btn-grid').classList.toggle('active', gridOn);
@@ -3322,6 +3391,9 @@ window.FPApp = (function () {
     $('btn-svg').addEventListener('click', exportSvg);
     $('btn-json').addEventListener('click', exportJson);
     $('btn-clear').addEventListener('click', clearAll);
+
+    var gb = $('btn-ghost');
+    if (gb) gb.addEventListener('click', toggleGhost);
 
     $('file-input').addEventListener('change', function () {
       var f = this.files && this.files[0];
@@ -3463,6 +3535,7 @@ window.FPApp = (function () {
     stage = $('stage');
     gridLayer = $('grid-layer');
     elLayer = $('el-layer');
+    ghostLayer = $('ghost-layer');
     overlay = $('overlay');
 
     var defs = svg.querySelector('defs');
