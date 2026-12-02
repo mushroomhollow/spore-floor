@@ -66,6 +66,9 @@ the edges and centres of every other shape. If one comes within ~7 px it snaps
 flush and a pink dashed **guide** shows what it lined up with. Toggle it from the
 toolbar (`◎`) or with `S`.
 
+Dropping a shape from the palette counts as placing, so it snaps the same way rather
+than only landing on the grid.
+
 Snapping is checked from the *raw* pointer position, not the grid-snapped one, so a
 coarse grid unit can't pull a shape out of reach of its neighbour before the check
 runs. If no neighbour is near, the grid snap applies as the fallback — per axis, so
@@ -74,6 +77,12 @@ you can be grid-snapped horizontally and neighbour-snapped vertically in one dra
 Matching covers left / centre / right and top / middle / bottom of both shapes, so
 you can align centres as well as edges. Resize snapping applies to unrotated shapes
 only, since a rotated edge lives in its own frame.
+
+**While the ghost is showing, the floor below joins the snap targets**, so an upper
+storey can be laid out squarely over the one beneath it. Those guides are drawn in
+violet (`#8b5cf6`) instead of pink, so you can tell at a glance that you are aligning
+to another storey rather than to something on this one. Toggling the ghost off — or
+the `◎` snap toggle — removes them.
 
 ## Auto-generated walls and merged rooms
 

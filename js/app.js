@@ -15,6 +15,9 @@ window.FPApp = (function () {
      centre before it snaps to it. */
   var SNAP_PX = 7;
   var GUIDE_COL = '#ff3b8d';
+  /* Guides from the ghosted floor below, so you can tell at a glance that you
+     are lining up with another storey rather than with something on this one. */
+  var GUIDE_GHOST_COL = '#8b5cf6';
   /* Auto-generated walls: thickness in inches, centred on the room line so a
      4 in wall sits 2 in either side of it. */
   var WALL_T = 4;
@@ -1044,28 +1047,43 @@ window.FPApp = (function () {
 
   /* Every left/right/centre edge (x) and top/bottom/middle edge (y) of the
      shapes we are not dragging, with the perpendicular extent so a guide can
-     be drawn spanning both. */
+     be drawn spanning both.
+
+     While the ghost is up, the floor below is a snap target too, so an upper
+     storey can be laid out exactly over the one beneath it. Those targets are
+     tagged so their guides can be drawn in a different colour - you are
+     aligning to another storey, not to something on this one. */
   function snapTargets(excludeIds) {
     var xs = [];
     var ys = [];
-    var i;
-    for (i = 0; i < doc.elements.length; i++) {
-      var e = doc.elements[i];
-      if (e.hidden || e.type === 'text') continue;
-      if (excludeIds.indexOf(e.id) >= 0) continue;
-      var b = elBounds(e);
-      /* Round off floating-point noise - a shape rotated exactly 180 degrees
-         otherwise yields edges like 107.99999999999999 as snap targets. */
-      var bx = q(b.x);
-      var by = q(b.y);
-      var br = q(b.x + b.w);
-      var bb2 = q(b.y + b.h);
-      xs.push({ v: bx, lo: by, hi: bb2 });
-      xs.push({ v: q(b.x + b.w / 2), lo: by, hi: bb2 });
-      xs.push({ v: br, lo: by, hi: bb2 });
-      ys.push({ v: by, lo: bx, hi: br });
-      ys.push({ v: q(b.y + b.h / 2), lo: bx, hi: br });
-      ys.push({ v: bb2, lo: bx, hi: br });
+    var groups = [{ list: doc.elements, ghost: false }];
+    if (objSnapOn && ghostOn) {
+      var below = floorBelow();
+      if (below && below.elements.length) groups.push({ list: below.elements, ghost: true });
+    }
+    var g, i;
+    for (g = 0; g < groups.length; g++) {
+      var list = groups[g].list;
+      var isGhost = groups[g].ghost;
+      for (i = 0; i < list.length; i++) {
+        var e = list[i];
+        if (e.hidden || e.type === 'text') continue;
+        /* Only the active floor's own shapes can be the ones being dragged. */
+        if (!isGhost && excludeIds.indexOf(e.id) >= 0) continue;
+        var b = elBounds(e);
+        /* Round off floating-point noise - a shape rotated exactly 180 degrees
+           otherwise yields edges like 107.99999999999999 as snap targets. */
+        var bx = q(b.x);
+        var by = q(b.y);
+        var br = q(b.x + b.w);
+        var bb2 = q(b.y + b.h);
+        xs.push({ v: bx, lo: by, hi: bb2, ghost: isGhost });
+        xs.push({ v: q(b.x + b.w / 2), lo: by, hi: bb2, ghost: isGhost });
+        xs.push({ v: br, lo: by, hi: bb2, ghost: isGhost });
+        ys.push({ v: by, lo: bx, hi: br, ghost: isGhost });
+        ys.push({ v: q(b.y + b.h / 2), lo: bx, hi: br, ghost: isGhost });
+        ys.push({ v: bb2, lo: bx, hi: br, ghost: isGhost });
+      }
     }
     return { xs: xs, ys: ys };
   }
@@ -1089,19 +1107,22 @@ window.FPApp = (function () {
   }
 
   function pushGuide(axis, r, b) {
+    var ghost = !!r.target.ghost;
     if (axis === 'x') {
       snapGuides.push({
         axis: 'x',
         v: r.target.v,
         lo: Math.min(b.y, r.target.lo),
-        hi: Math.max(b.y + b.h, r.target.hi)
+        hi: Math.max(b.y + b.h, r.target.hi),
+        ghost: ghost
       });
     } else {
       snapGuides.push({
         axis: 'y',
         v: r.target.v,
         lo: Math.min(b.x, r.target.lo),
-        hi: Math.max(b.x + b.w, r.target.hi)
+        hi: Math.max(b.x + b.w, r.target.hi),
+        ghost: ghost
       });
     }
   }
@@ -1369,8 +1390,8 @@ window.FPApp = (function () {
         gp2 = toScreen({ x: gd.hi, y: gd.v });
       }
       s += '<line x1="' + n2(gp1.x) + '" y1="' + n2(gp1.y) + '" x2="' + n2(gp2.x) +
-        '" y2="' + n2(gp2.y) + '" stroke="' + GUIDE_COL + '" stroke-width="1.5" ' +
-        'stroke-dasharray="6 4" pointer-events="none"/>';
+        '" y2="' + n2(gp2.y) + '" stroke="' + (gd.ghost ? GUIDE_GHOST_COL : GUIDE_COL) +
+        '" stroke-width="1.5" stroke-dasharray="6 4" pointer-events="none"/>';
     }
 
     if (sel.length === 1) {
@@ -2879,6 +2900,17 @@ window.FPApp = (function () {
       if (!sh) return;
       var x = snapVal(p.x - sh.w / 2);
       var y = snapVal(p.y - sh.d / 2);
+      /* Dropping counts as placing, so nudge onto a nearby edge or centre.
+         snapTargets() includes the ghosted floor below while it is showing,
+         which is what lets an upper storey land squarely over the one beneath. */
+      if (objSnapOn) {
+        var tg = snapTargets([]);
+        var th = snapThreshold();
+        var sxr = nearestSnap([x, x + sh.w / 2, x + sh.w], tg.xs, th);
+        if (sxr) x += sxr.delta;
+        var syr = nearestSnap([y, y + sh.d / 2, y + sh.d], tg.ys, th);
+        if (syr) y += syr.delta;
+      }
       var e = shapeToElement(sh, x, y);
       if (e) {
         attachOpeningToWall(e, p.x, p.y, p.x, p.y);
