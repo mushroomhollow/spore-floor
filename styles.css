@@ -103,6 +103,26 @@ body {
   color: #ffffff;
 }
 
+/* In-place rename: the tab turns into a text field until Enter or blur. */
+.floor-tab.editing {
+  padding: 0 5px;
+  background: #ffffff;
+  border-color: #1d7fd0;
+  box-shadow: 0 0 0 2px rgba(29, 127, 208, 0.24);
+}
+
+.floor-rename {
+  width: 118px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  color: #2f2d2a;
+  font: inherit;
+  font-size: 11px;
+}
+
 .floor-del {
   border: none;
   background: none;

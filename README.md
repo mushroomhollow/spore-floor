@@ -295,6 +295,26 @@ one. Called with no argument they use the active floor, as before.
 Floor ids are `f1`, `f2`, … and the counter is restored to the highest id seen on
 load, so adding a floor after deleting one cannot reuse an id and collide.
 
+**Renaming.** Double-click a floor tab and it turns into a text field — Enter or
+clicking away commits, Escape cancels. The no-selection panel also carries a
+"Floor name" row for the active floor. Names are free text up to 40 characters and
+are undoable, and a blank or whitespace-only name is rejected.
+
+A new floor is named by the lowest unused "Floor N" rather than from the id counter,
+so deleting Floor 2 and adding another gives Floor 2 back instead of Floor 5. Ids
+stay on a monotonic counter and are never reused — joins, the ghost and element
+references all key off ids, so a reused id would be silent corruption.
+
+A new floor is *appended*, not inserted by name. The array order is the vertical
+stacking order (the ghost shows the floor before the active one), so sorting by name
+would break that.
+
+When renaming, apply the new name *before* calling `pushUndo()`. The convention
+throughout this file is mutate-then-snapshot (`addElement` does it that way), so the
+entry at the top of the undo stack is the state *after* a change and the one below it
+is the state before. Snapshotting first leaves the new value out of the history
+entirely and makes redo restore the old name.
+
 The per-floor counts are refreshed in place by `updateFloorCounts()` from `render()`
 rather than by rebuilding the tab bar: `render()` runs on every pointermove, so
 rebuilding would thrash the DOM and drop hover state mid-drag.

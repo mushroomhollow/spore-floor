@@ -39,6 +39,8 @@ window.FPApp = (function () {
      names the one on screen. */
   var doc = { floors: [], activeFloor: '', nextId: 1 };
   var floorSeq = 0;
+  /* Id of the floor whose tab is currently being renamed in place. */
+  var renamingFloor = null;
   var view = { x: 90, y: 70, scale: 2 };
   var sel = [];
   var hoverId = null;
@@ -51,9 +53,22 @@ window.FPApp = (function () {
   var objSnapOn = true;
   var snapGuides = [];
 
+  /* A new floor takes the lowest unused "Floor N", so deleting one and adding
+     another reuses the gap instead of jumping ahead. Ids still come from a
+     monotonic counter - they must never be reused - but names are positional
+     and are meant to be renamed anyway. */
+  function nextFloorName() {
+    var used = {};
+    var i;
+    for (i = 0; i < doc.floors.length; i++) used[doc.floors[i].name] = true;
+    var n = 1;
+    while (used['Floor ' + n]) n += 1;
+    return 'Floor ' + n;
+  }
+
   function newFloor(name) {
     floorSeq += 1;
-    return { id: 'f' + floorSeq, name: name || ('Floor ' + floorSeq), elements: [] };
+    return { id: 'f' + floorSeq, name: name || nextFloorName(), elements: [] };
   }
 
   function activeFloor() {
@@ -2330,9 +2345,13 @@ window.FPApp = (function () {
     var host = $('panel');
 
     if (!sel.length) {
+      var af = activeFloor();
       host.innerHTML =
         '<h3>Floor plan</h3>' +
         row('Name', '<input type="text" id="d-name" value="' + esc(docName) + '">') +
+        row('Floor name',
+          '<input type="text" id="d-floor" maxlength="40" spellcheck="false" value="' +
+          esc(af ? af.name : '') + '">') +
         row('Snap', '<input type="number" id="d-snap" value="' + gridStep + '" step="1" min="0.5">') +
         row('Items', '<span class="val">' + doc.elements.length + '</span>') +
         '<div class="hint">Drag a shape from the left palette onto the canvas. ' +
@@ -2479,6 +2498,46 @@ window.FPApp = (function () {
       nameIn.addEventListener('input', function () {
         docName = this.value;
         saveLocal();
+      });
+    }
+
+    var floorIn = $('d-floor');
+    if (floorIn) {
+      /* Remember what the name was when the field was focused. The input handler
+         updates the model live so the tab tracks what you type, which means by
+         the time `change` fires the model already holds the new value - so undo
+         has to be handed a snapshot of the ORIGINAL name, not the current one. */
+      var startName = floorIn.value;
+      floorIn.addEventListener('input', function () {
+        var f = activeFloor();
+        if (f) {
+          f.name = this.value;
+          renderFloors();
+          updateGhostButton();
+        }
+      });
+      floorIn.addEventListener('change', function () {
+        var f = activeFloor();
+        if (!f) return;
+        var v = String(this.value || '').trim().slice(0, 40) || startName;
+        if (v === startName) {
+          /* Nothing really changed, or it was blanked - put the name back. */
+          f.name = startName;
+          renderFloors();
+          updateGhostButton();
+          return;
+        }
+        /* Apply first, then snapshot: pushUndo records the state AFTER a change,
+           so this entry holds the new name and the entry below it still holds
+           the old one. Snapshotting before the change would make redo restore
+           the wrong name. */
+        f.name = v;
+        pushUndo();
+        render();
+        renderFloors();
+        renderPanel();
+        saveLocal();
+        flash('Renamed to ' + v);
       });
     }
 
@@ -3104,9 +3163,18 @@ window.FPApp = (function () {
     for (i = 0; i < doc.floors.length; i++) {
       var f = doc.floors[i];
       var on = f.id === doc.activeFloor;
+      if (renamingFloor === f.id) {
+        /* Renaming in place: the tab becomes an input until Enter or blur. */
+        s += '<div class="floor-tab on editing">' +
+          '<input type="text" class="floor-rename" data-rename="' + esc(f.id) +
+          '" value="' + esc(f.name) + '" maxlength="40" spellcheck="false">' +
+          '</div>';
+        continue;
+      }
       var n = f.elements.length;
       s += '<div class="floor-tab' + (on ? ' on' : '') + '" data-floor="' + esc(f.id) +
-        '" title="' + esc(f.name) + ' - ' + n + ' item' + (n === 1 ? '' : 's') + '">' +
+        '" title="' + esc(f.name) + ' - ' + n + ' item' + (n === 1 ? '' : 's') +
+        ' (double click to rename)">' +
         '<span class="floor-name">' + esc(f.name) + '</span>' +
         '<span class="floor-count">' + n + '</span>' +
         (on && doc.floors.length > 1
@@ -3120,14 +3188,53 @@ window.FPApp = (function () {
     bindFloors();
   }
 
+  function startRename(id) {
+    if (!id) return;
+    renamingFloor = id;
+    renderFloors();
+  }
+
+  function commitRename(id, value) {
+    if (renamingFloor !== id) return;   /* Enter then blur must not double-apply */
+    renamingFloor = null;
+    var f = null;
+    var i;
+    for (i = 0; i < doc.floors.length; i++) {
+      if (doc.floors[i].id === id) f = doc.floors[i];
+    }
+    var v = String(value == null ? '' : value).trim().slice(0, 40);
+    if (f && v && v !== f.name) {
+      /* Apply first, then snapshot - see the note in the panel's floor field. */
+      f.name = v;
+      pushUndo();
+      render();
+      renderPanel();
+      saveLocal();
+      flash('Renamed to ' + v);
+    }
+    renderFloors();
+  }
+
+  function cancelRename() {
+    renamingFloor = null;
+    renderFloors();
+  }
+
   function bindFloors() {
     var i;
     var tabs = document.querySelectorAll('#floors .floor-tab');
     for (i = 0; i < tabs.length; i++) {
       tabs[i].addEventListener('click', function (ev) {
         var t = ev.target;
-        if (t && t.getAttribute && t.getAttribute('data-del')) return;
+        if (t && t.getAttribute && (t.getAttribute('data-del') || t.getAttribute('data-rename'))) return;
+        if (t && t.classList && t.classList.contains('floor-rename')) return;
         switchFloor(this.getAttribute('data-floor'));
+      });
+      tabs[i].addEventListener('dblclick', function (ev) {
+        var t = ev.target;
+        if (t && t.getAttribute && t.getAttribute('data-del')) return;
+        if (t && t.classList && t.classList.contains('floor-rename')) return;
+        startRename(this.getAttribute('data-floor'));
       });
     }
     var dels = document.querySelectorAll('#floors .floor-del');
@@ -3139,6 +3246,27 @@ window.FPApp = (function () {
     }
     var add = $('floor-add');
     if (add) add.addEventListener('click', addFloor);
+
+    var inp = document.querySelector('#floors .floor-rename');
+    if (inp) {
+      inp.focus();
+      inp.select();
+      inp.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      inp.addEventListener('dblclick', function (ev) { ev.stopPropagation(); });
+      inp.addEventListener('keydown', function (ev) {
+        ev.stopPropagation();          /* keep shortcuts out of the field */
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          commitRename(this.getAttribute('data-rename'), this.value);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          cancelRename();
+        }
+      });
+      inp.addEventListener('blur', function () {
+        commitRename(this.getAttribute('data-rename'), this.value);
+      });
+    }
   }
 
   function switchFloor(id) {
