@@ -1,0 +1,283 @@
+# Floor Planner
+
+A drag-and-drop house layout builder in the style of draw.io: a palette of shapes
+on the left that you drag onto a snap-to grid, and a palette of **property chips**
+you drag onto those shapes to restyle them.
+
+Plain HTML/CSS/JS. No build step, no framework, no CDN.
+
+## Running it
+
+Served by the housebot Express API as a static route:
+
+    http://192.168.1.104:3111/floorplan/
+
+Or open `index.html` directly, or serve the folder with any static server.
+
+## The two palettes
+
+**Shapes** (top left) — everything is dragged in. Nothing is drawn.
+
+| Group | Contents |
+|-------|----------|
+| Rooms | Blank Room plus 24 room types (Living Room, Kitchen, Bathroom, Garage, Stairs, Closet, ...), each with a sensible default size |
+| Doors & Windows | Door, 30" door, double door, two windows, sliding door, garage door |
+| Beds, Seating, Tables, Kitchen, Bath, Storage, Appliances, Decor, Outdoor, Columns & Stairs | 48 furniture and fixture shapes, drawn as top-down plans |
+
+80 shapes total. There is a filter box above the list — type `bed`, `sink`, `sofa`,
+`door` and the tree narrows to matches. Walls are **not** in the palette; they are
+generated from the rooms (see below).
+
+**Properties** (bottom left) — drag a chip onto a shape on the grid:
+
+| Chip group | Effect on the shape you drop it on |
+|------------|-----------------------------------|
+| Room type | Sets the label, the flooring and the wall paint in one drop |
+| Flooring | Swaps the SVG pattern fill — hardwood, laminate, tile, mosaic, carpet, vinyl, concrete, stone, grass, none |
+| Wall paint | Retints the room outline and wall segments |
+| Material | Retints a furniture item's wood / fabric / leather / metal / stone / white / dark palette |
+
+A toast confirms each drop (`Living Room - floor set`).
+
+## Live dimensions
+
+Select a shape and two dimension lines appear:
+
+- an **amber** line along the width edge, carrying the width
+- a **blue** line along the height edge, carrying the height
+
+Each line has end ticks and a plate with the number in inches and feet-inches
+(`216" (18'0")`). Both re-read continuously while you drag a resize handle, so the
+number changes as the shape changes.
+
+Placement is pinned to the edge that sits **visually lower** (width) and **visually
+left** (height), so a shape rotated 180° still gets its width line below it and its
+height line to its left rather than flipping. The right-hand panel shows the same
+pair under the X/Y/W/H fields.
+
+Wall segments get a single length plate instead, since a wall has a length and a
+thickness rather than a width/height pair.
+
+## Snap to other shapes
+
+Separate from the grid snap, and on by default. While you drag a shape (or a
+selection) or pull a resize handle, its edges and centre lines are compared against
+the edges and centres of every other shape. If one comes within ~7 px it snaps
+flush and a pink dashed **guide** shows what it lined up with. Toggle it from the
+toolbar (`◎`) or with `S`.
+
+Snapping is checked from the *raw* pointer position, not the grid-snapped one, so a
+coarse grid unit can't pull a shape out of reach of its neighbour before the check
+runs. If no neighbour is near, the grid snap applies as the fallback — per axis, so
+you can be grid-snapped horizontally and neighbour-snapped vertically in one drag.
+
+Matching covers left / centre / right and top / middle / bottom of both shapes, so
+you can align centres as well as edges. Resize snapping applies to unrotated shapes
+only, since a rotated edge lives in its own frame.
+
+## Auto-generated walls and merged rooms
+
+Walls are **derived, not drawn**. Every room edge is walked and a wall is emitted
+wherever the space on the other side is open, or belongs to a different room type.
+A wall on a boundary between two rooms of the **same type** is suppressed, so two
+attached Sunrooms read as one room — no dividing wall, and one label between them.
+
+Walls are rendered as a layer (`#el-layer .auto-walls`), never as elements: they
+cannot be selected, moved or deleted. Each wall is **4 in thick** (`WALL_T`),
+centred on the room line so it sits 2 in either side of it. Collinear runs are
+merged into single rectangles and each run is extended half a wall thickness past
+its ends so corners and T-junctions close up. Toggle the layer with the toolbar
+`▤` button or `W`.
+
+**How rooms are identified as "the same".** A palette room carries
+`props.roomType`; a Blank Room you label by hand falls back to its label. So a
+palette Sunroom and a blank room you typed "Sunroom" into merge correctly. Rooms
+merge when they touch (within 0.5") and their type matches — a 2" gap keeps them
+separate.
+
+**Room strokes are dropped while auto walls are on.** A per-room outline would
+redraw the very edges that must stay open between same-type rooms and defeat the
+merge. Turn auto walls off and the per-room outlines come back.
+
+## Openings attach to walls
+
+Drop a door or window anywhere near a wall and it latches onto it: squared to the
+wall's direction, its opening band straddling the wall centreline, slid along the
+wall to wherever you dropped it but clamped so it never overhangs the wall's ends.
+An opening wider than the wall it lands on gets centred on it instead.
+
+Dragging an opening re-latches it the same way; dragging it away from every wall
+releases it and leaves it exactly where you dropped it. With auto walls off there is
+nothing to attach to, so openings just land where they are dropped.
+
+**The mouse picks which way it swings.** Drop a door above a horizontal wall and it
+swings up; drop it below and it flips over. Same left/right on a vertical wall. While
+dragging, moving the pointer across the wall flips the door live, so you can see the
+swing before letting go. Landed exactly on the wall line, it keeps whichever way it
+already faces.
+
+The rotate handle re-latches too: drag it and the door stays on the wall, squaring up
+to whichever side you dragged toward, rather than drifting off at an angle that an
+axis-aligned wall cannot have.
+
+**The rotate handle never shares a side with the width dimension line.**
+`dimEdgePick()` chooses which edges the dimension lines hang off and is shared by
+`boxOverlay()`, which puts the handle on the width edge the width line is *not*
+using. Without that, a 90°-rotated square ties on which edge is "lowest" and the
+handle ends up underneath the dimension plate, ~5 px apart and effectively
+ungrabbable.
+
+The magnet radius is ~48 screen pixels, so it feels the same at every zoom.
+`band(w, h)` on each entry in `OPENINGS` (`js/library.js`) reports where the wall
+band sits inside the symbol — doors draw it along the bottom edge, windows and
+sliders span the whole box — which is what lets one attach routine handle every
+opening type. Add a new opening type and give it a `band` or it will be treated
+as centred.
+
+**Per-neighbour join control.** Select a room and the right panel lists every room
+it touches, each with an **Auto / Wall / Open** control:
+
+- **Auto** (default) — same type joins, different type walls. This is the automatic
+  rule, and what you get if you never touch it.
+- **Wall** — force a wall on that edge even if the types match.
+- **Open** — force no wall even if the types differ.
+
+That is what makes an L-shaped room work. Two rectangles of the same type forming
+one L join along their shared seam by default, while a *third* same-type room
+touching the L can be walled off — type alone cannot express "join this neighbour
+but not that one". Overrides are stored per room as `props.joins[neighbourId]`, and
+either side of a pair can carry one.
+
+**Walls and labels answer different questions.** Opening a wall does not merge two
+rooms — a hallway that opens into a living room is still a hallway and keeps its
+name. `pairOpen()` drives the walls; `pairSharesLabel()` drives the labels, ignoring
+an explicit "Open" between different types and letting only an explicit "Wall" split
+a same-type pair. So:
+
+| Situation | Wall | Names |
+|---|---|---|
+| Same type, no override | none | one (merged) |
+| Same type, forced **Wall** | yes | two |
+| Different types, forced **Open** | none | two |
+| Different types, no override | yes | two |
+
+Adding a new room type means adding it to `ROOM_TYPES` **and** to `ROOM_SIZES` in
+`js/library.js`; a type missing from `ROOM_SIZES` silently falls back to 144x132.
+
+Rotated rooms are excluded from wall generation — their edges are not axis-aligned.
+
+## Controls
+
+| Key | Action |
+|-----|--------|
+| `V` | Select |
+| `H` | Pan (or hold space, or middle-drag) |
+| `T` | Text label |
+| `M` | Measure two points |
+| `X` | Delete tool |
+| `G` | Toggle grid |
+| `S` | Toggle snap to other shapes |
+| `W` | Toggle auto-generated walls |
+| `F` | Fit to view |
+| `Del` | Delete selection |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
+| `Ctrl+D` | Duplicate |
+| `Ctrl+A` | Select all |
+| `Ctrl+S` | Save as JSON |
+| Arrows | Nudge 1" (`Shift` = one grid step) |
+
+- Drag a shape from the palette onto the canvas; double-click a palette item to drop
+  it in the middle of the view.
+- Selected shapes get 8 resize handles plus a rotate handle. Rotation snaps to 15°;
+  hold `Alt` for free rotation.
+- Double-click a shape on the canvas to rename it.
+- Scroll to zoom at the cursor; shift-scroll to pan.
+- The right panel gives exact X / Y / W / H, rotation, wall thickness, room type,
+  flooring, paint and material for the selection.
+
+## Units, grid and snap
+
+Model units are **inches**. One grid square is one **grid unit**, and the snap
+increment is that same unit — so a shape's edge always lands exactly on a grid line.
+The unit comes from the toolbar selector: **1 in** (default), 3 in, 6 in, 12 in.
+The right panel's Snap field sets the same value when nothing is selected.
+
+The grid is drawn at the unit itself, never a coarser substitute, in three line
+weights: the unit, a mark every 12 units (a foot, at the default), and a coarse mark
+every 120 units. Each weight fades out as it gets too dense to draw honestly, so the
+grid never collapses into a solid block.
+
+Zoom is calibrated so **100% = 8 px per inch**, which makes a 1-inch cell a clearly
+visible 8 px square. Zoomed out over a whole house a 1-inch cell is well under a
+pixel, so the status bar reads `grid 1" (zoom in to see it)` and only the foot lines
+draw. Scroll in, or press the `100%` button, and the 1-inch squares appear.
+
+A whole house and a 1-inch grid cannot both fit on screen — a 12 ft room is 144
+squares across. Zoom out to see the plan, zoom in to place things to the inch.
+
+## Save / export
+
+- Autosaves to `localStorage` as you work — reload and your plan is still there.
+- **Save** downloads a `.json` plan; **Load** reads one back.
+- **PNG** rasterises at 3x, **SVG** writes a vector file.
+- **Clear** empties the plan.
+
+## Files
+
+| File | What it is |
+|------|------------|
+| `index.html` | Markup, toolbar, and the SVG `<defs>` floor patterns |
+| `styles.css` | All styling |
+| `js/library.js` | Data + drawing routines: materials, floors, room types, paints, furniture, openings, shape palettes |
+| `js/app.js` | State, rendering, interaction, panels, save/load/export |
+
+### Model
+
+Every canvas item is one object:
+
+    { id, type, x, y, w, h, rot, label, props }
+
+`type` is `room`, `wall`, `furn`, `open` or `text`. Coordinates are inches.
+`props` carries the restyleable bits (`floor`, `paint`, `material`, `roomType`,
+`thickness`, ...). The view is a translate+scale on the `#el-layer` group, so
+zooming never touches the model.
+
+The saved JSON is `{ app, version, name, nextId, elements }`.
+
+## Gotchas when editing
+
+**The element layer must carry the view transform.** `render()` sets
+`transform="translate(x,y) scale(s)"` on `#el-layer`. Without it, elements render at
+1 inch = 1 pixel in the top-left corner while the grid and selection handles are drawn
+at the correct zoom — the plan looks like a small minimap stuck in the corner with
+nothing on the grid.
+
+**Render order is three passes.** `elementsHtml()` emits all room fills, then walls /
+furniture / openings / text, then room labels last (in `#el-layer .el-label` groups
+with `pointer-events="none"`). Room labels must come last or furniture dropped in a
+room buries the room name.
+
+**Rotated labels are counter-rotated.** `labelBlock()` adds `rotate(180 ...)` to the
+text when an element sits between 90° and 270°, so a flipped sofa does not show
+upside-down text.
+
+**Keyboard handlers must be registered.** `onKeyDown`/`onKeyUp` are wired up in
+`bindCanvas()` with `document.addEventListener`. They were once defined but never
+registered, which silently killed every shortcut (Ctrl+Z, Delete, tool keys) with no
+error. If you add a shortcut, check it actually fires.
+
+**The grid and the snap must stay the same number.** `renderGrid()` draws lines at
+`gridStep` and `snapVal()` rounds to `gridStep`. If the grid ever draws at a coarser
+substitute than the snap (as it did when it auto-stepped to 6" or 24" cells), shapes
+land between the visible lines and it reads as "not snapping to the grid". Fade a
+weight out instead of substituting a coarser one.
+
+**Zoom is relative to `BASE_PPI` (8 px per inch), not 1.** The `100%` button sets
+`view.scale = BASE_PPI`. Changing `BASE_PPI` changes what the zoom readout means, so
+update it in one place.
+
+**`shapeIcon()` in `app.js`** looks each palette entry up in `FP.FURN_BY_ID` /
+`FP.OPEN_BY_ID`. If a shape entry names an id that is not in the catalogue, the lookup
+is `undefined` and throws inside `buildShapePalette()` — which aborts `init()` and
+leaves the whole page inert (empty palettes, no grid, nothing selectable). Both lookups
+are guarded now, but keep them in sync when adding shapes.
