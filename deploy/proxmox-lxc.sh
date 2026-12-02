@@ -5,7 +5,7 @@
 # Creates an unprivileged Debian container, installs Docker, and brings the app
 # up with docker compose. Run this on the Proxmox HOST, as root.
 #
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/OWNER/spore-floor/main/deploy/proxmox-lxc.sh)"
+#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/mushroomhollow/spore-floor/main/deploy/proxmox-lxc.sh)"
 #
 # or from a checkout:
 #
@@ -43,7 +43,7 @@ DISK="8"
 STORAGE="local-lvm"
 BRIDGE="vmbr0"
 TEMPLATE="debian-12-standard"
-REPO_URL="https://github.com/OWNER/spore-floor.git"
+REPO_URL="https://github.com/mushroomhollow/spore-floor.git"
 LOCAL_DIR=""
 DESTROY="0"
 

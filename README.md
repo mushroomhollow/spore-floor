@@ -364,7 +364,7 @@ A `.env` file beside `docker-compose.yml` is picked up automatically:
 
 ```
 SPORE_FLOOR_PORT=8080
-SPORE_FLOOR_IMAGE=ghcr.io/OWNER/spore-floor:latest
+SPORE_FLOOR_IMAGE=ghcr.io/mushroomhollow/spore-floor:latest
 ```
 
 Setting `SPORE_FLOOR_IMAGE` runs a published image instead of a local build —
@@ -380,7 +380,7 @@ there is nothing to configure and no data to migrate.
 the repo and starts the app. Run it on the Proxmox **host** as root:
 
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/OWNER/spore-floor/main/deploy/proxmox-lxc.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/mushroomhollow/spore-floor/main/deploy/proxmox-lxc.sh)"
 ```
 
 Or from a checkout, with options:
@@ -481,3 +481,9 @@ update it in one place.
 is `undefined` and throws inside `buildShapePalette()` — which aborts `init()` and
 leaves the whole page inert (empty palettes, no grid, nothing selectable). Both lookups
 are guarded now, but keep them in sync when adding shapes.
+
+## License
+
+[Unlicense](LICENSE) — public domain. Copy it, modify it, sell it, do whatever you
+like with it. No attribution required and no warranty given.
+

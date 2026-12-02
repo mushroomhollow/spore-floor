@@ -5,8 +5,8 @@ FROM nginx:1.27-alpine
 
 LABEL org.opencontainers.image.title="Spore Floor" \
       org.opencontainers.image.description="Drag-and-drop house layout builder" \
-      org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/OWNER/spore-floor"
+      org.opencontainers.image.licenses="Unlicense" \
+      org.opencontainers.image.source="https://github.com/mushroomhollow/spore-floor"
 
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 
