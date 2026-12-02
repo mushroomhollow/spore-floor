@@ -631,6 +631,37 @@ body {
   color: #ffffff;
 }
 
+/* 45-degree corner-cut toggles, laid out like the room itself:
+   TL TR
+   BL BR */
+
+.cuts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.cutbtn {
+  padding: 4px 6px;
+  border: 1px solid #ddd9d2;
+  border-radius: 5px;
+  background: #fbfaf8;
+  color: #6f6a5f;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.cutbtn:hover {
+  background: #eef5fc;
+}
+
+.cutbtn.on {
+  background: #1d7fd0;
+  border-color: #1d7fd0;
+  color: #ffffff;
+}
+
 /* ---------------- status bar ---------------- */
 
 #status {

@@ -99,6 +99,35 @@ separate.
 redraw the very edges that must stay open between same-type rooms and defeat the
 merge. Turn auto walls off and the per-room outlines come back.
 
+## 45-degree corner cuts
+
+A room is a rectangle until you clip a corner. Room settings has four toggles
+(TL / TR / BL / BR) and a cut size; tick one and that corner becomes a 45-degree
+face. Tick all four and the room is an octagon.
+
+Almost nothing else needed changing to make the walls follow. `autoWallSegments()`
+now walks the edges of `roomPolygon()` instead of four axis-aligned sides, and
+`mergeCollinear()` groups runs by the infinite line they lie on rather than by
+"horizontal or vertical" — so a chamfer is just another edge, and 45-degree runs
+merge like any other. `roomsTouch()` compares outlines too, so a corner that has
+been clipped away no longer counts as touching a neighbour.
+
+Merging behaves: two same-type rooms joined along a wall stay open right up to
+where one of them is clipped, then a wall appears for the rest.
+
+Openings square up to whatever angle the wall is. A door dropped on a chamfer
+latches at 45 or 225 degrees, its band straddles the chamfer centreline, and the
+swing still follows the mouse across the diagonal.
+
+The cut is capped at half the room's shorter side, so two cuts on the same side can
+never meet in the middle.
+
+Watch the winding when editing `roomPolyLocal()`: each clipped corner emits the
+point where it meets the edge being *left* and the point where it meets the edge
+being *entered*, in that order. The top-left corner's "entered" point closes the
+loop rather than sitting second — put it second and the outline draws a diagonal
+straight across the room.
+
 ## Openings attach to walls
 
 Drop a door or window anywhere near a wall and it latches onto it: squared to the

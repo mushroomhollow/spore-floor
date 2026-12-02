@@ -262,8 +262,23 @@ window.FPApp = (function () {
     var edge = autoWallsOn ? '' :
       ' stroke="' + shade(paintColor(p.paint || 'cream'), -0.38) +
       '" stroke-width="2" vector-effect="non-scaling-stroke"';
+    var shape;
+    if (hasCut(e)) {
+      /* Clipped corners mean the outline is a polygon. Points are local, so the
+         group's own translate/rotate still applies. */
+      var pts = roomPolyLocal(e);
+      var d = '';
+      var i;
+      for (i = 0; i < pts.length; i++) {
+        d += (i ? 'L' : 'M') + n2(pts[i][0]) + ' ' + n2(pts[i][1]);
+      }
+      shape = '<path d="' + d + 'Z" fill="' + fill + '"' + edge + '/>';
+    } else {
+      shape = '<rect width="' + n2(e.w) + '" height="' + n2(e.h) +
+        '" fill="' + fill + '"' + edge + '/>';
+    }
     return '<g class="el el-room" data-id="' + e.id + '" transform="' + elTransform(e) + '">' +
-      '<rect width="' + n2(e.w) + '" height="' + n2(e.h) + '" fill="' + fill + '"' + edge + '/></g>';
+      shape + '</g>';
   }
 
   /* Room labels render in their own pass, above everything, so furniture
@@ -345,21 +360,39 @@ window.FPApp = (function () {
     return out;
   }
 
+  /* Length of the overlap between two collinear segments, 0 when they are not
+     collinear or do not meet. Orientation-agnostic, which is what lets a
+     clipped 45-degree edge take part in the wall and merge logic. */
+  function edgeOverlap(a1, a2, b1, b2, tol) {
+    var dx = a2.x - a1.x;
+    var dy = a2.y - a1.y;
+    var L = Math.sqrt(dx * dx + dy * dy);
+    if (L < 1e-9) return 0;
+    var ux = dx / L;
+    var uy = dy / L;
+    /* Both ends of the other segment must sit on this segment's line. */
+    if (Math.abs((b1.x - a1.x) * uy - (b1.y - a1.y) * ux) > tol) return 0;
+    if (Math.abs((b2.x - a1.x) * uy - (b2.y - a1.y) * ux) > tol) return 0;
+    var t1 = (b1.x - a1.x) * ux + (b1.y - a1.y) * uy;
+    var t2 = (b2.x - a1.x) * ux + (b2.y - a1.y) * uy;
+    var lo = Math.max(Math.min(t1, t2), 0);
+    var hi = Math.min(Math.max(t1, t2), L);
+    return hi > lo ? hi - lo : 0;
+  }
+
+  /* Do these two rooms share a boundary? Compares outlines rather than bounding
+     boxes, so a clipped corner that no longer reaches its neighbour is not
+     treated as touching. */
   function roomsTouch(a, b, tol) {
-    var ax2 = a.x + a.w;
-    var ay2 = a.y + a.h;
-    var bx2 = b.x + b.w;
-    var by2 = b.y + b.h;
-    var lo, hi;
-    if (Math.abs(ax2 - b.x) < tol || Math.abs(bx2 - a.x) < tol) {
-      lo = Math.max(a.y, b.y);
-      hi = Math.min(ay2, by2);
-      if (hi - lo > tol) return true;
-    }
-    if (Math.abs(ay2 - b.y) < tol || Math.abs(by2 - a.y) < tol) {
-      lo = Math.max(a.x, b.x);
-      hi = Math.min(ax2, bx2);
-      if (hi - lo > tol) return true;
+    var pa = roomPolygon(a);
+    var pb = roomPolygon(b);
+    var i, j;
+    for (i = 0; i < pa.length; i++) {
+      var a1 = pa[i];
+      var a2 = pa[(i + 1) % pa.length];
+      for (j = 0; j < pb.length; j++) {
+        if (edgeOverlap(a1, a2, pb[j], pb[(j + 1) % pb.length], tol) > tol) return true;
+      }
     }
     return false;
   }
@@ -397,93 +430,138 @@ window.FPApp = (function () {
 
   var WALL_TOL = 0.5;
 
+  /* Every room boundary as a segment in model space. A plain room contributes
+     four; a room with clipped corners contributes one per polygon edge, so the
+     45-degree faces are walked exactly like the square ones. */
+  function roomEdges() {
+    var rooms = roomList();
+    var out = [];
+    var i, j;
+    for (i = 0; i < rooms.length; i++) {
+      var poly = roomPolygon(rooms[i]);
+      for (j = 0; j < poly.length; j++) {
+        var a = poly[j];
+        var b = poly[(j + 1) % poly.length];
+        if (Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9) continue;
+        out.push({ room: rooms[i], a: a, b: b });
+      }
+    }
+    return out;
+  }
+
   /* Walk every room edge and emit a wall wherever the space on the other side
      is open, or belongs to a different room type. A same-type neighbour hides
-     the wall, which is what merges two Sunrooms into one shape. */
+     the wall, which is what merges two Sunrooms into one shape.
+
+     Works on outlines rather than axis-aligned sides, so a clipped corner
+     produces a 45-degree wall without any special casing. */
   function autoWallSegments() {
-    var rooms = roomList();
+    var edges = roomEdges();
     var raw = [];
-    var i, j, m, n;
-    for (i = 0; i < rooms.length; i++) {
-      var R = rooms[i];
-      var sides = [
-        { horiz: true, line: R.y, a0: R.x, a1: R.x + R.w, out: -1 },
-        { horiz: true, line: R.y + R.h, a0: R.x, a1: R.x + R.w, out: 1 },
-        { horiz: false, line: R.x, a0: R.y, a1: R.y + R.h, out: -1 },
-        { horiz: false, line: R.x + R.w, a0: R.y, a1: R.y + R.h, out: 1 }
-      ];
-      for (m = 0; m < 4; m++) {
-        var sd = sides[m];
-        var cov = [];
-        for (j = 0; j < rooms.length; j++) {
-          if (j === i) continue;
-          var S = rooms[j];
-          var lo, hi, sLine;
-          if (sd.horiz) {
-            sLine = sd.out < 0 ? S.y + S.h : S.y;
-            if (Math.abs(sLine - sd.line) > WALL_TOL) continue;
-            lo = Math.max(sd.a0, S.x);
-            hi = Math.min(sd.a1, S.x + S.w);
-          } else {
-            sLine = sd.out < 0 ? S.x + S.w : S.x;
-            if (Math.abs(sLine - sd.line) > WALL_TOL) continue;
-            lo = Math.max(sd.a0, S.y);
-            hi = Math.min(sd.a1, S.y + S.h);
-          }
-          if (hi - lo <= WALL_TOL) continue;
-          cov.push({ lo: lo, hi: hi, join: pairOpen(R, S) });
-        }
+    var i, j, k;
 
-        var cuts = [sd.a0, sd.a1];
-        for (j = 0; j < cov.length; j++) {
-          cuts.push(cov[j].lo, cov[j].hi);
-        }
-        cuts.sort(function (a, b) { return a - b; });
+    for (i = 0; i < edges.length; i++) {
+      var E = edges[i];
+      var dx = E.b.x - E.a.x;
+      var dy = E.b.y - E.a.y;
+      var L = Math.sqrt(dx * dx + dy * dy);
+      if (L <= WALL_TOL) continue;
+      var ux = dx / L;
+      var uy = dy / L;
 
-        for (j = 0; j < cuts.length - 1; j++) {
-          var p0 = cuts[j];
-          var p1 = cuts[j + 1];
-          if (p1 - p0 <= WALL_TOL) continue;
-          var mid = (p0 + p1) / 2;
-          var hidden = false;
-          for (n = 0; n < cov.length; n++) {
-            if (cov[n].join && mid > cov[n].lo - WALL_TOL && mid < cov[n].hi + WALL_TOL) {
-              hidden = true;
-              break;
-            }
+      /* Which stretches of this edge are shared with a room that joins it? */
+      var cov = [];
+      for (j = 0; j < edges.length; j++) {
+        if (j === i) continue;
+        var F = edges[j];
+        if (F.room.id === E.room.id) continue;
+        if (!pairOpen(E.room, F.room)) continue;
+        var ov = edgeOverlap(E.a, E.b, F.a, F.b, WALL_TOL);
+        if (ov <= WALL_TOL) continue;
+        var t1 = (F.a.x - E.a.x) * ux + (F.a.y - E.a.y) * uy;
+        var t2 = (F.b.x - E.a.x) * ux + (F.b.y - E.a.y) * uy;
+        cov.push({ lo: Math.max(Math.min(t1, t2), 0), hi: Math.min(Math.max(t1, t2), L) });
+      }
+
+      var cuts = [0, L];
+      for (j = 0; j < cov.length; j++) cuts.push(cov[j].lo, cov[j].hi);
+      cuts.sort(function (a, b) { return a - b; });
+
+      for (j = 0; j < cuts.length - 1; j++) {
+        var p0 = cuts[j];
+        var p1 = cuts[j + 1];
+        if (p1 - p0 <= WALL_TOL) continue;
+        var mid = (p0 + p1) / 2;
+        var hidden = false;
+        for (k = 0; k < cov.length; k++) {
+          if (mid > cov[k].lo - WALL_TOL && mid < cov[k].hi + WALL_TOL) {
+            hidden = true;
+            break;
           }
-          if (!hidden) raw.push({ horiz: sd.horiz, line: sd.line, a0: p0, a1: p1 });
         }
+        if (hidden) continue;
+        raw.push({
+          ax: E.a.x + ux * p0, ay: E.a.y + uy * p0,
+          bx: E.a.x + ux * p1, by: E.a.y + uy * p1
+        });
       }
     }
     return mergeCollinear(raw);
   }
 
-  /* Join touching collinear pieces so a long wall is one rectangle, not five. */
+  /* Join touching collinear pieces so a long wall is one run, not five.
+     Grouped by the infinite line a segment lies on, not by "horizontal or
+     vertical", so 45-degree runs merge too. */
   function mergeCollinear(segs) {
     var groups = {};
     var i, k;
     for (i = 0; i < segs.length; i++) {
-      var g = segs[i];
-      var key = (g.horiz ? 'h' : 'v') + '|' + Math.round(g.line * 10);
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(g);
+      var s = segs[i];
+      var dx = s.bx - s.ax;
+      var dy = s.by - s.ay;
+      var L = Math.sqrt(dx * dx + dy * dy);
+      if (L < 1e-9) continue;
+      var ux = dx / L;
+      var uy = dy / L;
+      /* Canonical direction, so the two ends of one run land in one group. */
+      if (ux < -1e-9 || (Math.abs(ux) <= 1e-9 && uy < 0)) { ux = -ux; uy = -uy; }
+      var off = ux * s.ay - uy * s.ax;
+      var key = Math.round(ux * 1000) + '|' + Math.round(uy * 1000) + '|' + Math.round(off * 10);
+      if (!groups[key]) groups[key] = { ux: ux, uy: uy, off: off, spans: [] };
+      groups[key].spans.push({
+        lo: Math.min(s.ax * ux + s.ay * uy, s.bx * ux + s.by * uy),
+        hi: Math.max(s.ax * ux + s.ay * uy, s.bx * ux + s.by * uy)
+      });
     }
+
     var out = [];
     for (k in groups) {
       if (!groups.hasOwnProperty(k)) continue;
-      var list = groups[k];
-      list.sort(function (a, b) { return a.a0 - b.a0; });
-      var cur = { horiz: list[0].horiz, line: list[0].line, a0: list[0].a0, a1: list[0].a1 };
-      for (i = 1; i < list.length; i++) {
-        if (list[i].a0 <= cur.a1 + WALL_TOL) {
-          if (list[i].a1 > cur.a1) cur.a1 = list[i].a1;
+      var grp = groups[k];
+      grp.spans.sort(function (a, b) { return a.lo - b.lo; });
+      var merged = [];
+      var cur = null;
+      for (i = 0; i < grp.spans.length; i++) {
+        var sp = grp.spans[i];
+        if (cur && sp.lo <= cur.hi + WALL_TOL) {
+          if (sp.hi > cur.hi) cur.hi = sp.hi;
         } else {
-          out.push(cur);
-          cur = { horiz: list[i].horiz, line: list[i].line, a0: list[i].a0, a1: list[i].a1 };
+          if (cur) merged.push(cur);
+          cur = { lo: sp.lo, hi: sp.hi };
         }
       }
-      out.push(cur);
+      if (cur) merged.push(cur);
+
+      /* Foot of the perpendicular from the origin - any point on the line will
+         do as the origin of this run's parameter. */
+      var px = -grp.off * grp.uy;
+      var py = grp.off * grp.ux;
+      for (i = 0; i < merged.length; i++) {
+        out.push({
+          ax: px + grp.ux * merged[i].lo, ay: py + grp.uy * merged[i].lo,
+          bx: px + grp.ux * merged[i].hi, by: py + grp.uy * merged[i].hi
+        });
+      }
     }
     return out;
   }
@@ -522,7 +600,10 @@ window.FPApp = (function () {
      past the wall's ends. `refX/refY` is the point being dragged, in inches.
      `sideX/sideY`, when given, is the point that decides which way the door
      swings - normally the mouse, so moving the pointer to the far side of the
-     wall flips the door over. Returns true when it caught a wall. */
+     wall flips the door over. Returns true when it caught a wall.
+
+     Works at any wall angle, so a door on a 45-degree corner cut squares up to
+     45 or 225 degrees exactly like one on an axis-aligned wall. */
   function attachOpeningToWall(e, refX, refY, sideX, sideY) {
     if (!isOpening(e) || !autoWallsOn) return false;
     var segs = autoWallSegments();
@@ -533,40 +614,48 @@ window.FPApp = (function () {
     var i;
     for (i = 0; i < segs.length; i++) {
       var g = segs[i];
-      var px = g.horiz ? clamp(refX, g.a0, g.a1) : g.line;
-      var py = g.horiz ? g.line : clamp(refY, g.a0, g.a1);
-      var dx = refX - px;
-      var dy = refY - py;
-      var d = Math.sqrt(dx * dx + dy * dy);
-      if (d <= reach && (!best || d < best.d)) best = { g: g, px: px, py: py, d: d };
+      var gdx = g.bx - g.ax;
+      var gdy = g.by - g.ay;
+      var gl = Math.sqrt(gdx * gdx + gdy * gdy);
+      if (gl < 1e-9) continue;
+      var gux = gdx / gl;
+      var guy = gdy / gl;
+      var gt = clamp((refX - g.ax) * gux + (refY - g.ay) * guy, 0, gl);
+      var gpx = g.ax + gux * gt;
+      var gpy = g.ay + guy * gt;
+      var ddx = refX - gpx;
+      var ddy = refY - gpy;
+      var d = Math.sqrt(ddx * ddx + ddy * ddy);
+      if (d <= reach && (!best || d < best.d)) {
+        best = { g: g, ux: gux, uy: guy, len: gl, t: gt, d: d };
+      }
     }
     if (!best) return false;
 
-    var seg = best.g;
-
     /* Slide along the wall, but not past its ends. An opening wider than the
        wall has nowhere to slide, so centre it rather than let it overhang. */
-    var along = seg.horiz ? best.px : best.py;
     var half = e.w / 2;
-    if (seg.a1 - seg.a0 >= e.w) along = clamp(along, seg.a0 + half, seg.a1 - half);
-    else along = (seg.a0 + seg.a1) / 2;
+    var along = best.t;
+    if (best.len >= e.w) along = clamp(along, half, best.len - half);
+    else along = best.len / 2;
     along = snapVal(along);
 
-    /* Square up to the wall and decide which way it swings. With a pointer we
-       follow the mouse across the wall; without one (a rotate drag) we keep
-       whichever side it is already closest to facing. */
-    var base = seg.horiz ? 0 : 90;
+    var wx = best.g.ax + best.ux * along;
+    var wy = best.g.ay + best.uy * along;
+
+    /* Wall heading and the normal pointing to its right-hand side. Because both
+       flip together with the segment's direction, the swing rule below holds
+       whichever way round the run was built. */
+    var base = ((Math.atan2(best.uy, best.ux) * 180 / Math.PI) % 360 + 360) % 360;
     var other = (base + 180) % 360;
     var cur = ((e.rot || 0) % 360 + 360) % 360;
     var nearest = angDiff(cur, base) <= angDiff(cur, other) ? base : other;
     if (typeof sideX === 'number' && typeof sideY === 'number') {
-      var off = seg.horiz ? (sideY - seg.line) : (sideX - seg.line);
+      var off = (sideX - wx) * (-best.uy) + (sideY - wy) * best.ux;
       if (Math.abs(off) < 1) {
         e.rot = nearest;
-      } else if (seg.horiz) {
-        e.rot = off < 0 ? 0 : 180;
       } else {
-        e.rot = off > 0 ? 90 : 270;
+        e.rot = off > 0 ? other : base;
       }
     } else {
       e.rot = nearest;
@@ -575,8 +664,6 @@ window.FPApp = (function () {
     /* Place the element so its band centre lands on the wall centreline. */
     var rad = e.rot * Math.PI / 180;
     var dyl = openingBandOffset(e) - e.h / 2;
-    var wx = seg.horiz ? along : seg.line;
-    var wy = seg.horiz ? seg.line : along;
     e.x = (wx + dyl * Math.sin(rad)) - e.w / 2;
     e.y = (wy - dyl * Math.cos(rad)) - e.h / 2;
     return true;
@@ -586,24 +673,33 @@ window.FPApp = (function () {
     if (!autoWallsOn) return '';
     var segs = autoWallSegments();
     if (!segs.length) return '';
-    var t = WALL_T;
+    var t = WALL_T / 2;
     var s = '<g class="auto-walls" pointer-events="none">';
     var i;
     for (i = 0; i < segs.length; i++) {
       var g = segs[i];
+      var dx = g.bx - g.ax;
+      var dy = g.by - g.ay;
+      var L = Math.sqrt(dx * dx + dy * dy);
+      if (L < 1e-9) continue;
+      var ux = dx / L;
+      var uy = dy / L;
       /* Each run is extended by half a thickness at both ends so corners and
          T-junctions close up instead of showing a notch. */
-      if (g.horiz) {
-        s += '<rect x="' + n2(g.a0 - t / 2) + '" y="' + n2(g.line - t / 2) +
-          '" width="' + n2(g.a1 - g.a0 + t) + '" height="' + n2(t) +
-          '" fill="' + WALL_FILL + '" stroke="' + WALL_EDGE +
-          '" stroke-width="1" vector-effect="non-scaling-stroke"/>';
-      } else {
-        s += '<rect x="' + n2(g.line - t / 2) + '" y="' + n2(g.a0 - t / 2) +
-          '" width="' + n2(t) + '" height="' + n2(g.a1 - g.a0 + t) +
-          '" fill="' + WALL_FILL + '" stroke="' + WALL_EDGE +
-          '" stroke-width="1" vector-effect="non-scaling-stroke"/>';
-      }
+      var x0 = g.ax - ux * t;
+      var y0 = g.ay - uy * t;
+      var x1 = g.bx + ux * t;
+      var y1 = g.by + uy * t;
+      /* Thickness is the perpendicular, so this works at any angle. */
+      var nx = -uy * t;
+      var ny = ux * t;
+      s += '<polygon points="' +
+        n2(x0 + nx) + ',' + n2(y0 + ny) + ' ' +
+        n2(x1 + nx) + ',' + n2(y1 + ny) + ' ' +
+        n2(x1 - nx) + ',' + n2(y1 - ny) + ' ' +
+        n2(x0 - nx) + ',' + n2(y0 - ny) +
+        '" fill="' + WALL_FILL + '" stroke="' + WALL_EDGE +
+        '" stroke-width="1" vector-effect="non-scaling-stroke"/>';
     }
     return s + '</g>';
   }
@@ -755,6 +851,71 @@ window.FPApp = (function () {
   // ------------------------------------------------------------------
   // Rendering - selection overlay
   // ------------------------------------------------------------------
+
+  /* 45-degree corner cuts. A room is a rectangle until you clip a corner off,
+     at which point it becomes a polygon and the wall engine has to stop
+     assuming axis-aligned edges. `props.cut` marks which corners are clipped
+     and `props.cutSize` is how much is taken off, in inches. */
+  var DEFAULT_CUT = 36;
+
+  function hasCut(e) {
+    var c = e.props && e.props.cut;
+    return !!(c && (c.tl || c.tr || c.br || c.bl));
+  }
+
+  function cutSize(e) {
+    var w = e.w;
+    var h = e.h;
+    var c = +((e.props && e.props.cutSize) || DEFAULT_CUT);
+    if (!isFinite(c) || c <= 0) c = DEFAULT_CUT;
+    /* Half the shorter side is the most that can be taken off before two cuts
+       on the same side would meet in the middle. */
+    return clamp(c, 2, Math.min(w, h) / 2);
+  }
+
+  /* Outline in the element's own local space, origin at the top-left, before
+     the group's translate/rotate is applied. Points run clockwise: along the
+     top edge, down the right, back along the bottom, up the left.
+
+     Each clipped corner contributes the point where it meets the edge being
+     LEFT and the point where it meets the edge being ENTERED, in that order.
+     The top-left corner's "entered" point therefore closes the loop rather
+     than sitting second - putting it second would draw a diagonal straight
+     across the room. */
+  function roomPolyLocal(e) {
+    var w = e.w;
+    var h = e.h;
+    var c = (e.props && e.props.cut) || {};
+    var k = cutSize(e);
+    var pts = [];
+    pts.push(c.tl ? [k, 0] : [0, 0]);
+    if (c.tr) { pts.push([w - k, 0], [w, k]); } else { pts.push([w, 0]); }
+    if (c.br) { pts.push([w, h - k], [w - k, h]); } else { pts.push([w, h]); }
+    if (c.bl) { pts.push([k, h], [0, h - k]); } else { pts.push([0, h]); }
+    if (c.tl) pts.push([0, k]);
+    return pts;
+  }
+
+  /* The same outline in model space, rotated about the element's centre. */
+  function roomPolygon(e) {
+    var pts = roomPolyLocal(e);
+    var cx = e.x + e.w / 2;
+    var cy = e.y + e.h / 2;
+    var a = (e.rot || 0) * Math.PI / 180;
+    var cos = Math.cos(a);
+    var sin = Math.sin(a);
+    var lx = e.w / 2;
+    var ly = e.h / 2;
+    var out = [];
+    var i;
+    for (i = 0; i < pts.length; i++) {
+      var dx = pts[i][0] - lx;
+      var dy = pts[i][1] - ly;
+      out.push({ x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos });
+    }
+    return out;
+  }
+
   function corners(e) {
     var cx = e.x + e.w / 2;
     var cy = e.y + e.h / 2;
@@ -1957,6 +2118,13 @@ window.FPApp = (function () {
     return s + '</div>';
   }
 
+  /* One toggle per corner. Layout mirrors the room so TL/TR sit on the top row
+     and BL/BR below, matching where the cut actually appears. */
+  function cutButton(id, label, on) {
+    return '<button class="cutbtn' + (on ? ' on' : '') + '" data-cut="' + id +
+      '" title="Clip the ' + label + ' corner at 45 degrees">' + label + '</button>';
+  }
+
   function typeLabel(e) {
     if (e.type === 'room') return 'Room';
     if (e.type === 'wall') return 'Wall';
@@ -2026,6 +2194,18 @@ window.FPApp = (function () {
       }
       h += row('Flooring', selectInput('f-floor', flOpts, p.floor || 'none'));
       h += '<div class="lbl">Wall paint</div>' + swatchRow('paint', paintOptions(), p.paint || 'cream');
+
+      /* 45-degree corner cuts. Clipping a corner turns the room into a polygon
+         and the walls follow the new face automatically. */
+      h += '<div class="lbl">45&deg; corner cuts</div>';
+      h += '<div class="cuts">' +
+        cutButton('tl', 'TL', p.cut && p.cut.tl) +
+        cutButton('tr', 'TR', p.cut && p.cut.tr) +
+        cutButton('bl', 'BL', p.cut && p.cut.bl) +
+        cutButton('br', 'BR', p.cut && p.cut.br) + '</div>';
+      if (hasCut(e)) {
+        h += row('Cut size', numInput('f-cutsize', p.cutSize || DEFAULT_CUT) + '<span class="unit">in</span>');
+      }
 
       /* Per-neighbour join control. This is what makes an L-shaped room work:
          keep the seam to its own other half open while walling off a
@@ -2241,6 +2421,34 @@ window.FPApp = (function () {
           });
         }
       }(segs[s]));
+    }
+
+    var cuts = document.querySelectorAll('#panel .cutbtn');
+    var ci;
+    for (ci = 0; ci < cuts.length; ci++) {
+      cuts[ci].addEventListener('click', function () {
+        var key = this.getAttribute('data-cut');
+        if (!e.props.cut) e.props.cut = {};
+        if (e.props.cut[key]) delete e.props.cut[key];
+        else e.props.cut[key] = true;
+        pushUndo();
+        render();
+        renderPanel();
+      });
+    }
+
+    var cs = $('f-cutsize');
+    if (cs) {
+      cs.addEventListener('input', function () {
+        e.props.cutSize = +this.value || 0;
+        render();
+      });
+      cs.addEventListener('change', function () {
+        e.props.cutSize = clamp(+this.value || DEFAULT_CUT, 2, Math.min(e.w, e.h) / 2);
+        pushUndo();
+        render();
+        renderPanel();
+      });
     }
 
     bindButtons();
