@@ -43,6 +43,17 @@ Opening `index.html` directly works too, or run it in a container:
 docker compose up -d --build    # then http://localhost:8080/
 ```
 
+On Proxmox VE, `deploy/proxmox-lxc.sh` creates a container and provisions it. Run it
+on the host as root:
+
+```sh
+./deploy/proxmox-lxc.sh --ip 10.0.0.50/24 --gw 10.0.0.1 --nameserver 10.0.0.1
+```
+
+Without `--ip` it uses DHCP. `--help` lists the rest, including `--existing ID` to
+provision a container that already exists, and `--local` to install on the machine
+you are already on.
+
 ## License
 
 [Unlicense](LICENSE) — public domain. Copy it, modify it, sell it, do whatever you
