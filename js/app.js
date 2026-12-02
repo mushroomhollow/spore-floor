@@ -29,7 +29,7 @@ window.FPApp = (function () {
      visible 8 px square. Previously 100% meant 1 px per inch, which made a
      1-inch grid impossible to see. */
   var BASE_PPI = 8;
-  var STORE_KEY = 'housebot.floorplan.v1';
+  var STORE_KEY = 'spore-floor.v1';
   var DRAG_TYPE = 'application/x-floorplan';
 
   // ------------------------------------------------------------------
@@ -3094,7 +3094,7 @@ window.FPApp = (function () {
 
   function exportJson() {
     download('floorplan.json', 'application/json', JSON.stringify({
-      app: 'housebot-floorplan',
+      app: 'spore-floor',
       version: 2,
       name: docName,
       nextId: doc.nextId,

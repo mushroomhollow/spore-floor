@@ -1,0 +1,29 @@
+# Spore Floor - static site in a container.
+#
+#   docker compose up -d --build          # build locally and run
+#   docker compose pull && docker compose up -d    # run a published image
+#
+# Env overrides (put them in a .env file next to this one):
+#   SPORE_FLOOR_PORT   host port to publish, default 8080
+#   SPORE_FLOOR_IMAGE  image to run, default a local build
+
+services:
+  spore-floor:
+    image: ${SPORE_FLOOR_IMAGE:-spore-floor:local}
+    build:
+      context: .
+    container_name: spore-floor
+    ports:
+      - "${SPORE_FLOOR_PORT:-8080}:80"
+    restart: unless-stopped
+
+    # Nothing in the container ever needs to gain privileges.
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 3s
+      start_period: 3s
+      retries: 3

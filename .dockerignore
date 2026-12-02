@@ -1,0 +1,23 @@
+# Keep the build context to the files the image actually needs - the four
+# source files and the nginx config. Everything else is docs, tooling or git.
+
+.git
+.gitignore
+.github
+
+# Docs and editor cruft
+*.md
+LICENSE
+.vscode
+.idea
+*.swp
+*~
+
+# Compose / env files are not part of the image
+docker-compose.yml
+.env
+.env.*
+
+# OS junk
+.DS_Store
+Thumbs.db

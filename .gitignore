@@ -6,4 +6,8 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Local deployment config - never commit the real values
+.env
+.env.*
+
 # nothing generated lives here - the editor is plain static files

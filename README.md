@@ -1,18 +1,28 @@
-# Floor Planner
+# Spore Floor
 
 A drag-and-drop house layout builder in the style of draw.io: a palette of shapes
 on the left that you drag onto a snap-to grid, and a palette of **property chips**
 you drag onto those shapes to restyle them.
 
-Plain HTML/CSS/JS. No build step, no framework, no CDN.
+Plain HTML/CSS/JS — no build step, no framework, no CDN, no backend, no tracking.
+Everything runs in the browser and your plan is saved to `localStorage`.
 
 ## Running it
 
-Served by the housebot Express API as a static route:
+There is nothing to build. Pick whichever suits you:
 
-    http://192.168.1.104:3111/floorplan/
+**Open it directly** — open `index.html` in a browser. No server required.
 
-Or open `index.html` directly, or serve the folder with any static server.
+**Any static file server** — the repo is just static files, so anything works:
+
+```sh
+python3 -m http.server 8080     # then  http://localhost:8080/
+```
+
+**Docker** — one command, see [Deployment](#deployment).
+
+All paths inside the app are relative, so it works served from a domain root or from
+a subdirectory alike.
 
 ## The two palettes
 
@@ -326,6 +336,84 @@ rebuilding would thrash the DOM and drop hover state mid-drag.
 - **PNG** rasterises at 3x, **SVG** writes a vector file.
 - **Clear** empties the plan.
 
+## Deployment
+
+The app is static files, so a deployment is just "serve this directory". The repo
+ships a container and a Proxmox installer for convenience.
+
+### Docker
+
+```sh
+docker compose up -d --build        # then open http://localhost:8080/
+```
+
+Change the published port with `SPORE_FLOOR_PORT`:
+
+```sh
+SPORE_FLOOR_PORT=9000 docker compose up -d --build
+```
+
+Without compose:
+
+```sh
+docker build -t spore-floor .
+docker run -d --name spore-floor -p 8080:80 --restart unless-stopped spore-floor
+```
+
+A `.env` file beside `docker-compose.yml` is picked up automatically:
+
+```
+SPORE_FLOOR_PORT=8080
+SPORE_FLOOR_IMAGE=ghcr.io/OWNER/spore-floor:latest
+```
+
+Setting `SPORE_FLOOR_IMAGE` runs a published image instead of a local build —
+`docker compose pull && docker compose up -d`.
+
+The image is `nginx:alpine` plus the four source files, listening on port 80 and
+answering `/healthz` with `ok`. There is no backend and no server-side storage, so
+there is nothing to configure and no data to migrate.
+
+### Proxmox VE
+
+`deploy/proxmox-lxc.sh` creates an unprivileged Debian LXC, installs Docker, clones
+the repo and starts the app. Run it on the Proxmox **host** as root:
+
+```sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/OWNER/spore-floor/main/deploy/proxmox-lxc.sh)"
+```
+
+Or from a checkout, with options:
+
+```sh
+./deploy/proxmox-lxc.sh --ctid 210 --hostname spore-floor --port 8080
+```
+
+`--help` lists them all. The container is created with `nesting=1,keyctl=1`, which is
+what Docker needs inside an LXC. Re-running against an existing id stops unless
+`--destroy` is passed. `--local-dir PATH` pushes a local checkout instead of cloning,
+which is useful before the repo is public.
+
+### Updating
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+### TLS / reverse proxy
+
+Put it behind whatever you already run — Caddy, Traefik, nginx, a Cloudflare tunnel.
+Point it at the container port; the app needs no configuration and is happy at a
+domain root or a subpath.
+
+### A note on storage
+
+Plans live in the browser's `localStorage` for that origin, not on the server.
+Clearing site data clears the plan, and moving from `http://host:8080` to
+`https://floor.example.com` gives you a different, empty one. Use **Save** to keep a
+`.json` copy of anything you care about.
+
 ## Files
 
 | File | What it is |
@@ -334,6 +422,11 @@ rebuilding would thrash the DOM and drop hover state mid-drag.
 | `styles.css` | All styling |
 | `js/library.js` | Data + drawing routines: materials, floors, room types, paints, furniture, openings, shape palettes |
 | `js/app.js` | State, rendering, interaction, panels, save/load/export |
+| `Dockerfile` | nginx:alpine plus the four source files — that is the whole image |
+| `docker-compose.yml` | One-service compose file |
+| `deploy/nginx.conf` | Static host config: no listings, no server banner, cache headers, `/healthz` |
+| `deploy/proxmox-lxc.sh` | Creates a Proxmox LXC and installs the app into it |
+| `.github/workflows/build.yml` | Syntax check, then build and publish the image to GHCR |
 
 ### Model
 
@@ -343,10 +436,13 @@ Every canvas item is one object:
 
 `type` is `room`, `wall`, `furn`, `open` or `text`. Coordinates are inches.
 `props` carries the restyleable bits (`floor`, `paint`, `material`, `roomType`,
-`thickness`, ...). The view is a translate+scale on the `#el-layer` group, so
-zooming never touches the model.
+`thickness`, `cut`, `cutSize`, `joins`, ...). The view is a translate+scale on the
+`#el-layer` group, so zooming never touches the model.
 
-The saved JSON is `{ app, version, name, nextId, elements }`.
+The saved JSON is `{ app, version, name, nextId, activeFloor, floors }`, where each
+floor is `{ id, name, elements }`. Files from before floors existed, with a flat
+top-level `elements` array, still load and are wrapped into a single floor. Inside
+the app `doc.elements` is a proxy onto the active floor rather than a stored array.
 
 ## Gotchas when editing
 
