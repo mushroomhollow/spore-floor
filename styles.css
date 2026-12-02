@@ -15,10 +15,11 @@ body {
 body {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr) 300px;
-  grid-template-rows: 46px minmax(0, 1fr) 26px;
+  grid-template-rows: 46px minmax(0, 1fr) 38px 26px;
   grid-template-areas:
     "toolbar toolbar toolbar"
     "left    stage   right"
+    "floors  floors  floors"
     "status  status  status";
   height: 100vh;
   overflow: hidden;
@@ -27,6 +28,114 @@ body {
   color: #2f2d2a;
   background: #ecebe7;
   user-select: none;
+}
+
+/* ---------------- floor tabs ---------------- */
+
+#floors {
+  grid-area: floors;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: #ffffff;
+  border-top: 1px solid #d6d4cf;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+}
+
+#floors::-webkit-scrollbar {
+  height: 6px;
+}
+
+#floors::-webkit-scrollbar-thumb {
+  background: #d6d4cf;
+  border-radius: 3px;
+}
+
+.floors-label {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a8a29a;
+  padding-right: 2px;
+}
+
+.floor-tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid #ddd9d2;
+  border-radius: 6px;
+  background: #fbfaf8;
+  color: #5d594f;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.floor-tab:hover {
+  background: #eef5fc;
+  border-color: #c3d9ee;
+}
+
+.floor-tab.on {
+  background: #1d7fd0;
+  border-color: #1d7fd0;
+  color: #ffffff;
+}
+
+.floor-count {
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #e8e5df;
+  color: #7b776e;
+}
+
+.floor-tab.on .floor-count {
+  background: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+}
+
+.floor-del {
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+  padding: 0 0 0 2px;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.floor-del:hover {
+  opacity: 1;
+}
+
+.floor-add {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px dashed #c8c4bc;
+  border-radius: 6px;
+  background: none;
+  color: #6f6a5f;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.floor-add:hover {
+  background: #eef5fc;
+  border-color: #9dc4e4;
+  color: #1d7fd0;
 }
 
 /* ---------------- toolbar ---------------- */
@@ -750,6 +859,7 @@ body {
     grid-template-areas:
       "toolbar toolbar"
       "left    stage"
+      "floors  floors"
       "status  status";
   }
 

@@ -244,6 +244,38 @@ draw. Scroll in, or press the `100%` button, and the 1-inch squares appear.
 A whole house and a 1-inch grid cannot both fit on screen — a 12 ft room is 144
 squares across. Zoom out to see the plan, zoom in to place things to the inch.
 
+## Floors
+
+A plan is one or more storeys. The bar along the bottom lists them with their item
+counts: click a tab to switch, **+ Floor** to add an empty one, and the **×** on the
+active tab to remove it (it only appears once there is more than one floor, and it
+asks before discarding a floor that has anything on it).
+
+Each floor keeps its own element list, so switching is instant and nothing is
+shared. The whole document is one file — **Save** writes every floor and **Load**
+restores them, including which one was open.
+
+`doc.elements` is a non-enumerable getter/setter onto the active floor rather than
+a stored array. Every existing call site — rendering, wall generation, hit testing,
+palette drops, the property panel — keeps working untouched, and serialising the
+document writes `floors` only, so the active floor's contents are never duplicated.
+
+Files from before floors existed still load: `adoptDoc()` wraps a flat top-level
+`elements` array into a single Floor 1. It also accepts `{floors:[...]}` and fills in
+any missing ids or names.
+
+Undo snapshots the whole document including `activeFloor`, so undoing past a floor
+switch puts you back on the floor you were on. Switching floors deliberately resets
+the undo history — stepping back through edits made on another storey would be more
+confusing than helpful.
+
+Floor ids are `f1`, `f2`, … and the counter is restored to the highest id seen on
+load, so adding a floor after deleting one cannot reuse an id and collide.
+
+The per-floor counts are refreshed in place by `updateFloorCounts()` from `render()`
+rather than by rebuilding the tab bar: `render()` runs on every pointermove, so
+rebuilding would thrash the DOM and drop hover state mid-drag.
+
 ## Save / export
 
 - Autosaves to `localStorage` as you work — reload and your plan is still there.

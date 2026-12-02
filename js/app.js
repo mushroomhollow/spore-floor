@@ -32,7 +32,10 @@ window.FPApp = (function () {
   // ------------------------------------------------------------------
   // State
   // ------------------------------------------------------------------
-  var doc = { elements: [], nextId: 1 };
+  /* Floors. `doc.floors` holds one element list per storey and `doc.activeFloor`
+     names the one on screen. */
+  var doc = { floors: [], activeFloor: '', nextId: 1 };
+  var floorSeq = 0;
   var view = { x: 90, y: 70, scale: 2 };
   var sel = [];
   var hoverId = null;
@@ -43,6 +46,36 @@ window.FPApp = (function () {
   var gridStep = 1;
   var objSnapOn = true;
   var snapGuides = [];
+
+  function newFloor(name) {
+    floorSeq += 1;
+    return { id: 'f' + floorSeq, name: name || ('Floor ' + floorSeq), elements: [] };
+  }
+
+  function activeFloor() {
+    var i;
+    for (i = 0; i < doc.floors.length; i++) {
+      if (doc.floors[i].id === doc.activeFloor) return doc.floors[i];
+    }
+    return doc.floors[0] || null;
+  }
+
+  /* The whole editor reads and writes doc.elements. Rather than rewrite every
+     call site, `elements` is a proxy onto whichever floor is showing. It is
+     deliberately non-enumerable, so serialising the doc writes `floors` only
+     and never duplicates the active floor's contents. */
+  Object.defineProperty(doc, 'elements', {
+    configurable: true,
+    enumerable: false,
+    get: function () {
+      var f = activeFloor();
+      return f ? f.elements : [];
+    },
+    set: function (v) {
+      var f = activeFloor();
+      if (f) f.elements = v;
+    }
+  });
   var autoWallsOn = true;
   var drag = null;
   var measure = null;
@@ -1317,6 +1350,26 @@ window.FPApp = (function () {
     renderOverlay();
     updateStatus();
     updatePanelReadout();
+    updateFloorCounts();
+  }
+
+  /* Refresh the per-floor item counts in place. Rebuilding the tabs here would
+     be wrong: render() runs on every pointermove, so it would thrash the DOM
+     and drop hover state mid-drag. */
+  function updateFloorCounts() {
+    var host = $('floors');
+    if (!host) return;
+    var tabs = host.querySelectorAll('.floor-tab');
+    var i, j;
+    for (i = 0; i < tabs.length; i++) {
+      var id = tabs[i].getAttribute('data-floor');
+      var n = null;
+      for (j = 0; j < doc.floors.length; j++) {
+        if (doc.floors[j].id === id) n = doc.floors[j].elements.length;
+      }
+      var el = tabs[i].querySelector('.floor-count');
+      if (n !== null && el && el.textContent !== String(n)) el.textContent = n;
+    }
   }
 
   function scheduleRender() {
@@ -2017,8 +2070,14 @@ window.FPApp = (function () {
   // ------------------------------------------------------------------
   // Undo / redo
   // ------------------------------------------------------------------
+  /* Snapshot the whole document rather than just the active floor, so undoing
+     across a floor switch puts you back on the floor you were on. */
   function snapshot() {
-    return JSON.stringify({ elements: doc.elements, nextId: doc.nextId });
+    return JSON.stringify({
+      floors: doc.floors,
+      activeFloor: doc.activeFloor,
+      nextId: doc.nextId
+    });
   }
 
   function pushUndo() {
@@ -2030,11 +2089,17 @@ window.FPApp = (function () {
 
   function restore(json) {
     var d = JSON.parse(json);
-    doc.elements = d.elements;
+    if (d.floors) {
+      doc.floors = d.floors;
+      doc.activeFloor = d.activeFloor || (d.floors[0] && d.floors[0].id) || '';
+    } else if (d.elements) {
+      doc.elements = d.elements;
+    }
     doc.nextId = d.nextId;
     sel = [];
     render();
     renderPanel();
+    renderFloors();
   }
 
   function undo() {
@@ -2053,13 +2118,50 @@ window.FPApp = (function () {
   // ------------------------------------------------------------------
   // Local storage
   // ------------------------------------------------------------------
+  /* Accept both shapes: the current {floors:[...]} and the older flat
+     {elements:[...]} written by earlier versions, which becomes Floor 1. */
+  function adoptDoc(d) {
+    var floors = [];
+    var i;
+    if (d && d.floors && d.floors.length) {
+      for (i = 0; i < d.floors.length; i++) {
+        var f = d.floors[i] || {};
+        floors.push({ id: f.id || '', name: f.name || '', elements: f.elements || [] });
+      }
+    } else if (d && d.elements && d.elements.length) {
+      floors.push({ id: 'f1', name: 'Floor 1', elements: d.elements });
+    }
+    if (!floors.length) floors.push({ id: 'f1', name: 'Floor 1', elements: [] });
+
+    /* Fill in anything missing an id, and remember the high-water mark so a
+       newly added floor can never collide with an existing one. */
+    floorSeq = 0;
+    for (i = 0; i < floors.length; i++) {
+      if (!floors[i].id) floors[i].id = 'f' + (i + 1);
+      if (!floors[i].name) floors[i].name = 'Floor ' + (i + 1);
+      var n = parseInt(String(floors[i].id).replace(/^f/, ''), 10);
+      if (isFinite(n) && n > floorSeq) floorSeq = n;
+    }
+
+    var want = (d && d.activeFloor) ? d.activeFloor : '';
+    var ok = false;
+    for (i = 0; i < floors.length; i++) {
+      if (floors[i].id === want) ok = true;
+    }
+
+    doc.floors = floors;
+    doc.activeFloor = ok ? want : floors[0].id;
+    doc.nextId = (d && d.nextId) || 1;
+  }
+
   var saveTimer = 0;
   function saveLocal() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
       try {
         localStorage.setItem(STORE_KEY, JSON.stringify({
-          elements: doc.elements,
+          floors: doc.floors,
+          activeFloor: doc.activeFloor,
           nextId: doc.nextId,
           view: view
         }));
@@ -2074,9 +2176,10 @@ window.FPApp = (function () {
       var raw = localStorage.getItem(STORE_KEY);
       if (!raw) return false;
       var d = JSON.parse(raw);
-      if (!d || !d.elements || !d.elements.length) return false;
-      doc.elements = d.elements;
-      doc.nextId = d.nextId || 1;
+      if (!d) return false;
+      var hasAny = (d.floors && d.floors.length) || (d.elements && d.elements.length);
+      if (!hasAny) return false;
+      adoptDoc(d);
       if (d.view) view = d.view;
       return true;
     } catch (err) {
@@ -2833,24 +2936,25 @@ window.FPApp = (function () {
   function exportJson() {
     download('floorplan.json', 'application/json', JSON.stringify({
       app: 'housebot-floorplan',
-      version: 1,
+      version: 2,
       name: docName,
       nextId: doc.nextId,
-      elements: doc.elements
+      activeFloor: doc.activeFloor,
+      floors: doc.floors
     }, null, 2));
   }
 
   function importJson(text) {
     var d = JSON.parse(text);
-    if (!d || !d.elements) throw new Error('Not a floor plan file');
-    doc.elements = d.elements;
-    doc.nextId = d.nextId || (doc.elements.length + 1);
+    if (!d || (!d.elements && !d.floors)) throw new Error('Not a floor plan file');
+    adoptDoc(d);
     if (d.name) docName = d.name;
     sel = [];
     undoStack = [snapshot()];
     redoStack = [];
     render();
     renderPanel();
+    renderFloors();
     fitView();
   }
 
@@ -2877,12 +2981,123 @@ window.FPApp = (function () {
 
   function clearAll() {
     if (!doc.elements.length) return;
-    if (!window.confirm('Clear the whole floor plan?')) return;
+    var f = activeFloor();
+    if (!window.confirm('Clear everything on ' + (f ? f.name : 'this floor') + '?')) return;
     doc.elements = [];
     sel = [];
     pushUndo();
     render();
     renderPanel();
+    renderFloors();
+  }
+
+  // ------------------------------------------------------------------
+  // Floors
+  // ------------------------------------------------------------------
+  /* One tab per storey. The active floor is the one whose grid is on screen;
+     every other floor keeps its own elements untouched. */
+  function renderFloors() {
+    var host = $('floors');
+    if (!host) return;
+    var s = '<span class="floors-label">Floors</span>';
+    var i;
+    for (i = 0; i < doc.floors.length; i++) {
+      var f = doc.floors[i];
+      var on = f.id === doc.activeFloor;
+      var n = f.elements.length;
+      s += '<div class="floor-tab' + (on ? ' on' : '') + '" data-floor="' + esc(f.id) +
+        '" title="' + esc(f.name) + ' - ' + n + ' item' + (n === 1 ? '' : 's') + '">' +
+        '<span class="floor-name">' + esc(f.name) + '</span>' +
+        '<span class="floor-count">' + n + '</span>' +
+        (on && doc.floors.length > 1
+          ? '<button class="floor-del" data-del="' + esc(f.id) +
+            '" title="Remove ' + esc(f.name) + '">&#10005;</button>'
+          : '') +
+        '</div>';
+    }
+    s += '<button id="floor-add" class="floor-add" title="Add an empty floor">+ Floor</button>';
+    host.innerHTML = s;
+    bindFloors();
+  }
+
+  function bindFloors() {
+    var i;
+    var tabs = document.querySelectorAll('#floors .floor-tab');
+    for (i = 0; i < tabs.length; i++) {
+      tabs[i].addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (t && t.getAttribute && t.getAttribute('data-del')) return;
+        switchFloor(this.getAttribute('data-floor'));
+      });
+    }
+    var dels = document.querySelectorAll('#floors .floor-del');
+    for (i = 0; i < dels.length; i++) {
+      dels[i].addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        removeFloor(this.getAttribute('data-del'));
+      });
+    }
+    var add = $('floor-add');
+    if (add) add.addEventListener('click', addFloor);
+  }
+
+  function switchFloor(id) {
+    if (!id || id === doc.activeFloor) return;
+    var found = false;
+    var i;
+    for (i = 0; i < doc.floors.length; i++) {
+      if (doc.floors[i].id === id) found = true;
+    }
+    if (!found) return;
+    doc.activeFloor = id;
+    /* Each floor gets a clean undo history - stepping back through edits made
+       on a different storey would be more confusing than helpful. */
+    sel = [];
+    hoverId = null;
+    snapGuides = [];
+    measure = null;
+    undoStack = [snapshot()];
+    redoStack = [];
+    render();
+    renderPanel();
+    renderFloors();
+    saveLocal();
+    var f = activeFloor();
+    if (f) flash(f.name + (f.elements.length ? '' : ' - empty, drag shapes in'));
+  }
+
+  function addFloor() {
+    var f = newFloor();
+    doc.floors.push(f);
+    renderFloors();
+    switchFloor(f.id);
+  }
+
+  function removeFloor(id) {
+    if (doc.floors.length <= 1) {
+      flash('A plan needs at least one floor');
+      return;
+    }
+    var i;
+    for (i = 0; i < doc.floors.length; i++) {
+      if (doc.floors[i].id !== id) continue;
+      var f = doc.floors[i];
+      if (f.elements.length &&
+          !window.confirm('Delete ' + f.name + ' and its ' + f.elements.length + ' items?')) {
+        return;
+      }
+      doc.floors.splice(i, 1);
+      if (doc.activeFloor === id) doc.activeFloor = doc.floors[0].id;
+      sel = [];
+      undoStack = [snapshot()];
+      redoStack = [];
+      render();
+      renderPanel();
+      renderFloors();
+      saveLocal();
+      flash('Removed ' + f.name);
+      return;
+    }
   }
 
   // ------------------------------------------------------------------
@@ -3259,6 +3474,11 @@ window.FPApp = (function () {
     bindCanvas();
     setTool('select');
 
+    /* A document always has at least one floor, so the elements proxy has
+       somewhere to point before anything is loaded or drawn. */
+    doc.floors = [newFloor('Floor 1')];
+    doc.activeFloor = doc.floors[0].id;
+
     if (!loadLocal()) {
       demoPlan();
     }
@@ -3266,6 +3486,7 @@ window.FPApp = (function () {
     undoStack = [snapshot()];
     render();
     renderPanel();
+    renderFloors();
     fitView();
     flash('Grid is 1 inch square. Scroll to zoom in and the squares appear.');
   }
