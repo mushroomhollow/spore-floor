@@ -52,10 +52,13 @@ third-party host.
 | `docker-compose.yml` | One service. `SPORE_FLOOR_PORT` / `SPORE_FLOOR_IMAGE` overrides |
 | `deploy/nginx.conf` | Static host config: no listings, no banner, cache headers, `/healthz` |
 | `deploy/proxmox-lxc.sh` | Creates a Proxmox LXC, installs Docker, clones and starts the app |
+| `deploy/test-proxmox-lxc.sh` | Tests for the installer. Needs no Proxmox host and no root |
 | `.github/workflows/build.yml` | Syntax check, then build and publish the image to GHCR |
 | `docs/` | Screenshots used by the README. Not shipped in the image |
 
-There is no test suite. The CI job is a syntax check plus a file-existence check.
+There is no test suite for the app itself — it is UI, and it is exercised by hand.
+There is one for the installer: `deploy/test-proxmox-lxc.sh` (see below). CI runs a
+syntax check, a file-existence check, and that installer test.
 
 ## Running and checking your work
 
@@ -79,6 +82,20 @@ nginx -t -c <a wrapper that includes deploy/nginx.conf>   # if you touched it
 
 `nginx -t` needs the config inside an `http {}` block and a writable `pid` path; a
 `server {}` snippet alone will not validate on its own.
+
+`proxmox-lxc.sh` has its own tests, and they need no Proxmox host and no root:
+
+```sh
+./deploy/test-proxmox-lxc.sh
+```
+
+It stubs `pct`, `pveam`, `pvesh` and `id` on `PATH` so the installer runs end to end
+and does nothing real, then asserts on the commands it built — the net0 spec, the
+feature flags, whether it builds or pulls, and that `--update` resets rather than
+pulls. `STUB_EXISTS=1` makes `pct status` succeed and `STUB_CHECKOUT=1` makes the app
+dir look like an existing checkout, which is how the create, existing and update
+branches are all covered. CI runs it. Extend it when you add a flag: it is the only
+thing standing between a deploy regression and someone's Proxmox host.
 
 ## Data model
 
@@ -354,11 +371,38 @@ The app is static files, so a deployment is "serve this directory".
 automatically; setting `SPORE_FLOOR_IMAGE` runs a published image instead of a local
 build.
 
-**Proxmox VE** — `deploy/proxmox-lxc.sh` runs on the Proxmox **host** as root. It
-creates an unprivileged Debian LXC with `nesting=1,keyctl=1` (what Docker needs inside
-an LXC), installs Docker, then clones the repo or pushes a local checkout
-(`--local-dir`) and starts compose. `--help` lists every option; `--destroy` replaces
-an existing container.
+**Proxmox VE** — `deploy/proxmox-lxc.sh` has three modes, and one provisioning path
+serves all of them:
+
+| Invocation | What it does |
+|---|---|
+| (no target flag) | on a Proxmox host: creates a container, then provisions it |
+| `--existing ID` | provisions a container that already exists (API-created, GUI, by hand) |
+| `--local` | provisions the machine the script is running on |
+
+Only container creation needs `pct`/`pveam` and root on the host; everything after it
+is ordinary Debian provisioning, which is why `--existing` and `--local` exist at all.
+`run()` / `run_sh()` / `put_tree()` route through either `pct exec` or a local shell,
+so there is a single code path rather than three.
+
+Four things here are easy to get wrong:
+
+- **`keyctl=1` is opt-in (`--keyctl`), not a default.** Docker runs inside an LXC with
+  `nesting=1` alone. Proxmox refuses to set any feature flag other than `nesting`
+  unless the caller is `root@pam`, so including `keyctl` unconditionally makes the
+  script fail at container creation for anyone driving Proxmox through the API — with
+  an error about feature flags that has nothing to do with what they asked for.
+- **`--ip` requires `--gw` and should have `--nameserver`.** DHCP is what normally
+  supplies DNS, so a static address without `--nameserver` gets a container that
+  resolves nothing. The script warns rather than fails, since the operator may be
+  setting DNS another way.
+- **It runs the published image by default; `--build` is opt-in.** CI already built and
+  validated that artifact — building on every install is slower and ships something CI
+  never checked. `--local-dir` implies `--build`, since the checkout is the point.
+- **The update path is `--update`, which does `git fetch --depth 1` +
+  `git reset --hard FETCH_HEAD`, never `git pull`.** A `--depth 1` clone cannot pull
+  once upstream history has been rewritten, and the resulting "unrelated histories"
+  error gives no hint that reset is the fix.
 
 **CI** — `.github/workflows/build.yml` runs a `validate` job (JS syntax, referenced
 files exist, compose config) and then a `publish` job that builds and pushes to GHCR.

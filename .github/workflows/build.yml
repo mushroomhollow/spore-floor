@@ -42,6 +42,17 @@ jobs:
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config --quiet
 
+      - name: Syntax-check the shell scripts
+        run: |
+          for f in deploy/*.sh; do
+            bash -n "$f"
+            echo "ok: $f"
+          done
+
+      # stubs pct/pveam/pvesh, so this needs no Proxmox host and no root
+      - name: Test the Proxmox installer
+        run: ./deploy/test-proxmox-lxc.sh
+
   publish:
     needs: validate
     runs-on: ubuntu-latest
