@@ -7,6 +7,10 @@
 #   SPORE_FLOOR_PORT   host port to publish, default 8080
 #   SPORE_FLOOR_IMAGE  image to run, default a local build
 
+# Pinned so the container is always grouped under "spore-floor" rather than
+# whatever the checkout directory happens to be called.
+name: spore-floor
+
 services:
   spore-floor:
     image: ${SPORE_FLOOR_IMAGE:-spore-floor:local}
