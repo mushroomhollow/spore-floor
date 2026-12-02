@@ -91,11 +91,12 @@ nginx -t -c <a wrapper that includes deploy/nginx.conf>   # if you touched it
 
 It stubs `pct`, `pveam`, `pvesh` and `id` on `PATH` so the installer runs end to end
 and does nothing real, then asserts on the commands it built — the net0 spec, the
-feature flags, whether it builds or pulls, and that `--update` resets rather than
-pulls. `STUB_EXISTS=1` makes `pct status` succeed and `STUB_CHECKOUT=1` makes the app
-dir look like an existing checkout, which is how the create, existing and update
-branches are all covered. CI runs it. Extend it when you add a flag: it is the only
-thing standing between a deploy regression and someone's Proxmox host.
+feature flags, whether it builds or pulls, that `--update` resets *and* pulls, and that
+an unmanaged app dir is refused rather than deleted. `STUB_EXISTS=1` makes `pct status`
+succeed, `STUB_CHECKOUT=1` makes the app dir a git clone, and `STUB_FOREIGN=1` makes it
+non-empty and unmanaged; between them the create, existing, update and refuse branches
+are all covered. CI runs it. Extend it when you add a flag: it is the only thing
+standing between a deploy regression and someone's Proxmox host.
 
 ## Data model
 
@@ -385,24 +386,32 @@ is ordinary Debian provisioning, which is why `--existing` and `--local` exist a
 `run()` / `run_sh()` / `put_tree()` route through either `pct exec` or a local shell,
 so there is a single code path rather than three.
 
-Four things here are easy to get wrong:
+Five things here are easy to get wrong:
 
 - **`keyctl=1` is opt-in (`--keyctl`), not a default.** Docker runs inside an LXC with
   `nesting=1` alone. Proxmox refuses to set any feature flag other than `nesting`
   unless the caller is `root@pam`, so including `keyctl` unconditionally makes the
   script fail at container creation for anyone driving Proxmox through the API — with
   an error about feature flags that has nothing to do with what they asked for.
-- **`--ip` requires `--gw` and should have `--nameserver`.** DHCP is what normally
-  supplies DNS, so a static address without `--nameserver` gets a container that
-  resolves nothing. The script warns rather than fails, since the operator may be
-  setting DNS another way.
+- **`--ip` requires both `--gw` and `--nameserver`, and both are errors, not
+  warnings.** DHCP is what normally supplies DNS, so a static address without a
+  nameserver leaves the container resolving nothing — and the create path waits on a
+  DNS lookup, so warning and continuing would mean a guaranteed failure 60 seconds
+  later, reported as a DNS problem rather than as the missing flag. Fail immediately
+  instead. The container and network flags are create-only and labelled that way.
 - **It runs the published image by default; `--build` is opt-in.** CI already built and
   validated that artifact — building on every install is slower and ships something CI
   never checked. `--local-dir` implies `--build`, since the checkout is the point.
-- **The update path is `--update`, which does `git fetch --depth 1` +
-  `git reset --hard FETCH_HEAD`, never `git pull`.** A `--depth 1` clone cannot pull
-  once upstream history has been rewritten, and the resulting "unrelated histories"
-  error gives no hint that reset is the fix.
+- **`--update` resets *and* pulls.** The repo reset alone would only change the compose
+  file, because the app ships **inside the image** — compose's default `pull_policy` is
+  `missing`, so `up -d` would happily relaunch the same old build while reporting
+  success. The repo is synced with `git fetch --depth 1` + `git reset --hard
+  FETCH_HEAD`, never `git pull`: a `--depth 1` clone cannot pull once upstream history
+  has been rewritten, and the error gives no hint that reset is the fix.
+- **The app dir is never deleted silently.** `$APP_DIR` existing and not being a git
+  checkout means somebody put something there — a `--local-dir` install, or an
+  operator's own `.env` or compose override. Cloning over it would be data loss, so the
+  script refuses and requires `--force`. The first version `rm -rf`'d it.
 
 **CI** — `.github/workflows/build.yml` runs a `validate` job (JS syntax, referenced
 files exist, compose config) and then a `publish` job that builds and pushes to GHCR.

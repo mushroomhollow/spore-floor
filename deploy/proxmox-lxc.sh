@@ -47,12 +47,13 @@ IMAGE="ghcr.io/mushroomhollow/spore-floor:latest"
 BUILD="0"
 LOCAL_DIR=""
 DESTROY="0"
+FORCE="0"
 
 APP_DIR="/opt/spore-floor"
+CONTAINER_NAME="spore-floor"
 
 die()  { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
-warn() { echo "warning: $*" >&2; }
 
 usage() {
   cat <<'HELP'
@@ -63,7 +64,8 @@ Creates (optionally) a container and provisions the app into it.
 TARGET
   --existing ID      provision this existing container instead of creating one
   --local            provision the machine this script is running on
-  --destroy          when creating, replace the container if the id is taken
+  --destroy          create only: replace the container if the id is taken
+  --force            overwrite a non-empty app dir that is not a git checkout
 
 CONTAINER (create only)
   --ctid N           container id               (default: next free)
@@ -76,7 +78,7 @@ CONTAINER (create only)
   --template NAME    LXC template               (default: debian-13-standard)
   --keyctl           also set keyctl=1 (see NOTES)
 
-NETWORK
+NETWORK (create only)
   --ip CIDR          static address, e.g. 10.0.0.50/24   (default: DHCP)
   --gw ADDR          gateway, required with --ip
   --nameserver ADDR  DNS server, required with --ip
@@ -90,7 +92,7 @@ APP
   --branch NAME      branch to track            (default: main)
 
 OTHER
-  --update           fetch the latest commit and restart, then exit
+  --update           fetch, pull and restart, then exit
   --help             this text
 
 NOTES
@@ -99,8 +101,11 @@ NOTES
   than nesting unless the caller is root@pam - so on an API-driven deployment
   keyctl is what stops the container being created at all. Hence the opt-in.
 
-  A static --ip must come with --nameserver: DHCP normally supplies DNS, and a
-  static address without it resolves nothing.
+  The container flags and the network flags only apply when creating. Against an
+  existing container, set its network with pct set, not here.
+
+  --update pulls the image as well as fetching the repo, because the app ships
+  inside the image: a reset alone would restart the same build.
 HELP
   exit 0
 }
@@ -112,6 +117,7 @@ while [ $# -gt 0 ]; do
     --existing)   EXISTING="$2"; shift 2 ;;
     --local)      LOCAL_MODE="1"; shift ;;
     --destroy)    DESTROY="1"; shift ;;
+    --force)      FORCE="1"; shift ;;
     --ctid)       CTID="$2"; shift 2 ;;
     --hostname)   HOSTNAME_="$2"; shift 2 ;;
     --cores)      CORES="$2"; shift 2 ;;
@@ -201,12 +207,19 @@ if [ "$UPDATE_ONLY" = "1" ] && [ "$MODE" = "create" ]; then
   die "--update needs --existing ID or --local to say what to update"
 fi
 
+# --destroy only means anything while creating; silently ignoring it would be the
+# worst possible answer for a flag whose whole purpose is to remove something
+if [ "$DESTROY" = "1" ] && [ "$MODE" != "create" ]; then
+  die "--destroy only applies when creating a container. To remove one, use pct destroy."
+fi
+
 if [ -n "$IP" ] && [ -z "$GW" ]; then
   die "--ip needs --gw: a static address with no gateway routes nowhere"
 fi
+# an error rather than a warning: with a static address and no nameserver nothing
+# supplies DNS, so the create path cannot get past its own connectivity check
 if [ -n "$IP" ] && [ -z "$NS" ]; then
-  warn "--ip without --nameserver: the container gets a static address and no DNS.
-        Pass --nameserver <addr>, or expect apt and git to fail."
+  die "--ip needs --nameserver: a static address does not get DNS from DHCP, so the container could not resolve anything"
 fi
 
 if [ -n "$LOCAL_DIR" ]; then
@@ -289,23 +302,74 @@ elif [ "$MODE" = "existing" ]; then
     || die "container $CTID is not running - start it first"
 fi
 
-# --------------------------------------------------------------- update only
+# ------------------------------------------------------- what is in the app dir
 
-if [ "$UPDATE_ONLY" = "1" ]; then
-  info "updating $APP_DIR to the latest $REPO_BRANCH"
-  run test -d "$APP_DIR/.git" 2>/dev/null \
-    || die "$APP_DIR is not a git checkout - nothing to update"
+# one of: checkout (a git clone), empty, missing, foreign (something we did not
+# create). The distinction decides whether it is safe to clone over.
+app_dir_state() {
+  run_sh "if [ -d '$APP_DIR/.git' ]; then echo checkout
+          elif [ ! -e '$APP_DIR' ]; then echo missing
+          elif [ -z \"\$(ls -A '$APP_DIR' 2>/dev/null)\" ]; then echo empty
+          else echo foreign; fi" 2>/dev/null || echo missing
+}
 
-  # fetch + reset rather than pull: a --depth 1 clone cannot pull once upstream
-  # history has been rewritten, and the error gives no hint that reset is the fix
+# `fetch + reset`, never `pull`: a --depth 1 clone cannot pull once upstream
+# history has been rewritten, and the error gives no hint that reset is the fix
+sync_checkout() {
   run_sh "cd '$APP_DIR'
     git fetch --depth 1 origin '$REPO_BRANCH'
     git reset --hard FETCH_HEAD
     git log --oneline -1"
+}
 
-  info "restarting"
-  run_sh "cd '$APP_DIR' && SPORE_FLOOR_IMAGE='$IMAGE' SPORE_FLOOR_PORT=$PORT docker compose up -d"
-  info "updated - running $IMAGE"
+# the app is four files inside the image, so a restart alone would relaunch the
+# same build - the pull is the part that actually updates anything
+compose_up() {
+  if [ "$BUILD" = "1" ]; then
+    info "building from source and starting"
+    run_sh "cd '$APP_DIR' && SPORE_FLOOR_PORT=$PORT docker compose up -d --build"
+  else
+    # CI already built and published this; running the built artifact is both
+    # faster and the thing that was actually validated
+    info "pulling $IMAGE"
+    run_sh "cd '$APP_DIR' && SPORE_FLOOR_IMAGE='$IMAGE' SPORE_FLOOR_PORT=$PORT docker compose pull"
+    info "starting"
+    run_sh "cd '$APP_DIR' && SPORE_FLOOR_IMAGE='$IMAGE' SPORE_FLOOR_PORT=$PORT docker compose up -d"
+  fi
+}
+
+# what the container is actually running, not what we asked for
+running_image() {
+  run_sh "docker inspect --format '{{.Config.Image}}' '$CONTAINER_NAME' 2>/dev/null || true" \
+    2>/dev/null | head -n1 || true
+}
+
+# the address to print: the one we just configured, or the target's own
+target_address() {
+  if [ -n "$IP" ]; then
+    echo "${IP%%/*}"
+  elif [ "$MODE" = "local" ]; then
+    hostname -I 2>/dev/null | awk '{print $1}'
+  else
+    pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}'
+  fi
+}
+
+# --------------------------------------------------------------- update only
+
+if [ "$UPDATE_ONLY" = "1" ]; then
+  info "updating $APP_DIR to the latest $REPO_BRANCH"
+  [ "$(app_dir_state)" = "checkout" ] \
+    || die "$APP_DIR is not a git checkout - nothing to update"
+
+  sync_checkout
+  compose_up
+
+  echo
+  echo " Spore Floor updated"
+  echo
+  echo "   address   : http://$(target_address):$PORT/"
+  echo "   running   : $(running_image)"
   exit 0
 fi
 
@@ -334,40 +398,41 @@ https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_C
 if [ -n "$LOCAL_DIR" ]; then
   info "pushing $LOCAL_DIR into $APP_DIR"
   put_tree "$LOCAL_DIR" "$APP_DIR"
-elif run test -d "$APP_DIR/.git" 2>/dev/null; then
-  info "updating the existing checkout"
-  run_sh "cd '$APP_DIR'
-    git fetch --depth 1 origin '$REPO_BRANCH'
-    git reset --hard FETCH_HEAD"
 else
-  info "cloning $REPO_URL ($REPO_BRANCH)"
-  run_sh "rm -rf '$APP_DIR'
-    git clone --depth 1 --branch '$REPO_BRANCH' '$REPO_URL' '$APP_DIR'"
+  case "$(app_dir_state)" in
+    checkout)
+      info "updating the existing checkout"
+      sync_checkout
+      ;;
+    empty|missing)
+      info "cloning $REPO_URL ($REPO_BRANCH)"
+      run_sh "rm -rf '$APP_DIR'
+        git clone --depth 1 --branch '$REPO_BRANCH' '$REPO_URL' '$APP_DIR'"
+      ;;
+    *)
+      # e.g. a --local-dir install, or an operator's own .env or compose
+      # override living beside the compose file. Deleting those silently would
+      # be data loss.
+      if [ "$FORCE" != "1" ]; then
+        die "$APP_DIR exists and is not a git checkout, and is not empty.
+       That is where a --local-dir install or your own .env or compose override
+       would live, so it was left alone. Move it aside, or pass --force to
+       replace it."
+      fi
+      info "--force: replacing $APP_DIR"
+      run_sh "rm -rf '$APP_DIR'
+        git clone --depth 1 --branch '$REPO_BRANCH' '$REPO_URL' '$APP_DIR'"
+      ;;
+  esac
 fi
 
-# ------------------------------------------------------------------- run it
+# ---------------------------------------------------------------------- run it
 
-if [ "$BUILD" = "1" ]; then
-  info "building from source and starting"
-  run_sh "cd '$APP_DIR' && SPORE_FLOOR_PORT=$PORT docker compose up -d --build"
-else
-  # CI already built and published this; running the built artifact is both
-  # faster and the thing that was actually validated
-  info "pulling $IMAGE"
-  run_sh "cd '$APP_DIR' && SPORE_FLOOR_IMAGE='$IMAGE' SPORE_FLOOR_PORT=$PORT docker compose pull"
-  info "starting"
-  run_sh "cd '$APP_DIR' && SPORE_FLOOR_IMAGE='$IMAGE' SPORE_FLOOR_PORT=$PORT docker compose up -d"
-fi
+compose_up
 
 # --------------------------------------------------------------------- report
 
-if [ -n "$IP" ]; then
-  ADDR="${IP%%/*}"
-elif [ "$MODE" = "local" ]; then
-  ADDR="$(hostname -I 2>/dev/null | awk '{print $1}')"
-else
-  ADDR="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}')"
-fi
+ADDR="$(target_address)"
 
 echo
 echo "--------------------------------------------------------------"
@@ -381,6 +446,7 @@ if [ "$BUILD" = "1" ]; then
 else
   echo "   source    : $IMAGE"
 fi
+echo "   running   : $(running_image)"
 echo
 echo "   logs      : ${PREFIX}docker compose -f $APP_DIR/docker-compose.yml logs -f"
 echo "   stop      : ${PREFIX}docker compose -f $APP_DIR/docker-compose.yml down"
