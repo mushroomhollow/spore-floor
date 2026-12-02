@@ -3679,9 +3679,10 @@ window.FPApp = (function () {
     furn('vanity', 240, 190, 36, 22, 0);
     furn('tub', 180, 280, 60, 32, 0);
 
-    // laundry
-    furn('washer', 292, 262, 27, 27, 0);
-    furn('dryer', 328, 262, 27, 27, 0);
+    // laundry - kept in the top half so the furniture labels clear the room
+    // label, which is centred on the room
+    furn('washer', 288, 248, 27, 27, 0);
+    furn('dryer', 324, 248, 27, 27, 0);
 
     doc.elements = out;
     doc.nextId = id;
